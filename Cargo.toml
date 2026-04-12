@@ -1,0 +1,42 @@
+[package]
+name = "bevy_behaviors"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Concurrent behavior plans for Bevy ECS"
+
+[features]
+default = ["derive"]
+derive = ["dep:bevy_behaviors_derive"]
+semantics = ["dep:bevy_semantics"]
+toggleables = ["dep:bevy_toggleables"]
+debug_checks = []
+
+[dependencies]
+bevy_app = "0.18.1"
+bevy_ecs = "0.18.1"
+bincode = "1"
+blake3 = "1"
+smallvec = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive", "rc"] }
+thiserror = "1"
+bevy_semantics = { path = "../bevy_semantics", optional = true }
+bevy_toggleables = { path = "../bevy_toggleables", optional = true }
+bevy_behaviors_derive = { path = "bevy_behaviors_derive", optional = true }
+
+[dev-dependencies]
+bevy = { version = "0.18.1", features = ["serialize"] }
+criterion = { version = "0.5", default-features = true }
+
+[[example]]
+name = "basic"
+path = "examples/basic.rs"
+
+[[example]]
+name = "stress"
+path = "examples/stress.rs"
+
+[[bench]]
+name = "stress"
+harness = false

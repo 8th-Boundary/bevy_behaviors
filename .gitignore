@@ -1,0 +1,10 @@
+/target/
+**/target/
+
+.vscode/
+.claude/
+
+.DS_Store
+Thumbs.db
+
+/nul
