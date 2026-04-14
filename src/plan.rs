@@ -1,3 +1,4 @@
+use bevy_ecs::entity::EntityHashSet;
 use bevy_ecs::prelude::Component;
 use bevy_ecs::prelude::Resource;
 use bevy_ecs::prelude::{Commands, Entity};
@@ -6,7 +7,6 @@ use bevy_ecs::world::EntityRef;
 use bevy_ecs::world::World;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use std::collections::HashSet;
 
 use crate::erased::{RuntimeBehavior, SerializedBehavior};
 use crate::error::BehaviorError;
@@ -16,7 +16,7 @@ use crate::registry::{BehaviorMeta, BehaviorRegistry};
 use crate::{Behavior, BehaviorPlanState, BehaviorStatus};
 
 /// Runtime-only bookkeeping for the currently active phase.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivePhase {
     pub entries: SmallVec<[ActiveEntry; 4]>,
     slot_lookup: SmallVec<[(BehaviorId, usize); 4]>,
@@ -33,6 +33,35 @@ impl ActivePhase {
             self.slot_lookup.push((entry.id, index));
         }
         self.slot_lookup.sort_unstable_by_key(|(id, _)| *id);
+    }
+
+    fn from_runtime_entries(entries: &[RuntimeBehavior]) -> Self {
+        let mut active = Self::default();
+        active.entries.reserve(entries.len());
+
+        for entry in entries {
+            let status = entry.status();
+            if !status.is_terminal() {
+                active.remaining += 1;
+            }
+            match status {
+                BehaviorStatus::Cancelled => active.saw_cancelled = true,
+                BehaviorStatus::Error => active.saw_error = true,
+                _ => {}
+            }
+            active.entries.push(ActiveEntry {
+                id: entry.id,
+                lanes: entry.lanes,
+                status: if status.is_terminal() {
+                    status
+                } else {
+                    BehaviorStatus::Running
+                },
+            });
+        }
+
+        active.rebuild_slot_lookup();
+        active
     }
 
     fn slot_index(&self, id: BehaviorId) -> Option<usize> {
@@ -79,7 +108,7 @@ pub struct ActiveEntry {
 /// Dirty-entity queue for behavior plan activation and advancement.
 #[derive(Debug, Clone, Default, Resource)]
 pub struct BehaviorPlanWorkQueue {
-    dirty: HashSet<Entity>,
+    dirty: EntityHashSet,
     work: Vec<Entity>,
 }
 
@@ -93,7 +122,7 @@ impl BehaviorPlanWorkQueue {
         }
     }
 
-    pub fn drain(&mut self) -> std::vec::Drain<'_, Entity> {
+    pub fn drain(&mut self) -> impl Iterator<Item = Entity> + '_ {
         self.dirty.clear();
         self.work.drain(..)
     }
@@ -126,7 +155,7 @@ impl BehaviorPlanCompletionQueue {
 /// Runtime phase composed of runtime behavior snapshots.
 #[derive(Debug, Clone, Default)]
 pub struct RuntimePhase {
-    pub entries: Vec<RuntimeBehavior>,
+    pub entries: SmallVec<[RuntimeBehavior; 4]>,
     used_lane_names: SmallVec<[&'static str; 4]>,
 }
 
@@ -176,43 +205,42 @@ impl RuntimePhase {
         Ok(self)
     }
 
-    pub fn validate(&self, registry: &BehaviorRegistry) -> Result<(), BehaviorError> {
-        registry.validate_phase(self)
-    }
+    pub fn add_with_registry<T>(
+        &mut self,
+        registry: &BehaviorRegistry,
+        value: T,
+    ) -> Result<&mut Self, BehaviorError>
+    where
+        T: Behavior,
+    {
+        let meta = BehaviorMeta::for_type::<T>()?;
+        let resolved =
+            registry
+                .meta(meta.id)
+                .copied()
+                .ok_or(BehaviorError::MissingRegistryEntry {
+                    id: meta.id,
+                    kind_name: meta.kind_name,
+                })?;
 
-    pub fn build_active_phase(&self) -> ActivePhase {
-        let mut active = ActivePhase {
-            entries: SmallVec::new(),
-            slot_lookup: SmallVec::new(),
-            remaining: 0,
-            saw_cancelled: false,
-            saw_error: false,
-        };
-        active.entries.reserve(self.entries.len());
-
-        for entry in &self.entries {
-            let status = entry.status();
-            if !status.is_terminal() {
-                active.remaining += 1;
-            }
-            match status {
-                BehaviorStatus::Cancelled => active.saw_cancelled = true,
-                BehaviorStatus::Error => active.saw_error = true,
-                _ => {}
-            }
-            active.entries.push(ActiveEntry {
-                id: entry.id,
-                lanes: entry.lanes,
-                status: if status.is_terminal() {
-                    status
-                } else {
-                    BehaviorStatus::Running
-                },
+        if resolved.kind_name != meta.kind_name || resolved.lane_names != meta.lane_names {
+            return Err(BehaviorError::BehaviorMetaMismatch {
+                id: meta.id,
+                kind_name: meta.kind_name,
             });
         }
 
-        active.rebuild_slot_lookup();
-        active
+        let entry = RuntimeBehavior::with_meta(resolved, value)?;
+        self.push_runtime(entry)?;
+        Ok(self)
+    }
+
+    pub fn validate(&self, registry: &BehaviorRegistry) -> Result<(), BehaviorError> {
+        registry.validate_phase_entries(&self.entries)
+    }
+
+    pub fn build_active_phase(&self) -> ActivePhase {
+        ActivePhase::from_runtime_entries(&self.entries)
     }
 
     pub fn serialize(&self) -> Result<SerializedPhase, BehaviorError> {
@@ -223,20 +251,41 @@ impl RuntimePhase {
         Ok(SerializedPhase { entries })
     }
 
-    pub fn compile(&self, registry: &mut BehaviorRegistry) -> Result<Self, BehaviorError> {
-        let mut phase = self.clone();
+    pub fn compile(self, registry: &mut BehaviorRegistry) -> Result<Self, BehaviorError> {
+        let mut phase = self;
         for entry in &mut phase.entries {
             entry.resolve_lanes(registry)?;
         }
-        registry.validate_phase(&phase)?;
+        #[cfg(debug_assertions)]
+        registry.validate_phase_entries(&phase.entries)?;
         Ok(phase)
     }
 }
 
-/// Runtime plan composed of runtime phases.
+/// Flat index range for one runtime phase inside a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseRange {
+    pub start: usize,
+    pub len: usize,
+}
+
+impl PhaseRange {
+    #[inline]
+    pub const fn end(self) -> usize {
+        self.start + self.len
+    }
+
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+/// Runtime plan composed of flat runtime behaviors and phase ranges.
 #[derive(Debug, Clone, Default)]
 pub struct RuntimePlan {
-    pub phases: Vec<RuntimePhase>,
+    pub entries: Vec<RuntimeBehavior>,
+    pub phases: SmallVec<[PhaseRange; 8]>,
 }
 
 impl RuntimePlan {
@@ -248,33 +297,76 @@ impl RuntimePlan {
         PlanBuilder::new()
     }
 
+    pub fn phase_count(&self) -> usize {
+        self.phases.len()
+    }
+
+    pub fn phase_range(&self, index: usize) -> Option<PhaseRange> {
+        self.phases.get(index).copied()
+    }
+
+    pub fn phase_entries(&self, index: usize) -> Option<&[RuntimeBehavior]> {
+        let range = self.phase_range(index)?;
+        self.entries.get(range.start..range.end())
+    }
+
     pub fn push_phase(&mut self, phase: RuntimePhase) -> &mut Self {
-        self.phases.push(phase);
+        let start = self.entries.len();
+        self.entries.reserve(phase.entries.len());
+        self.entries.extend(phase.entries);
+        self.phases.push(PhaseRange {
+            start,
+            len: self.entries.len() - start,
+        });
         self
     }
 
     pub fn validate(&self, registry: &BehaviorRegistry) -> Result<(), BehaviorError> {
-        for phase in &self.phases {
-            phase.validate(registry)?;
+        for (phase_index, phase) in self.phases.iter().enumerate() {
+            registry.validate_phase_entries(self.entries.get(phase.start..phase.end()).ok_or(
+                BehaviorError::InvalidPhaseIndex {
+                    phase_index,
+                    phases_len: self.phases.len(),
+                },
+            )?)?;
         }
         Ok(())
     }
 
-    pub fn compile(&self, registry: &mut BehaviorRegistry) -> Result<Self, BehaviorError> {
-        let mut plan = self.clone();
-        for phase in &mut plan.phases {
-            for entry in &mut phase.entries {
-                entry.resolve_lanes(registry)?;
+    pub fn compile(self, registry: &mut BehaviorRegistry) -> Result<Self, BehaviorError> {
+        let mut plan = self;
+        for entry in &mut plan.entries {
+            entry.resolve_lanes(registry)?;
+        }
+        #[cfg(debug_assertions)]
+        {
+            for (phase_index, phase) in plan.phases.iter().enumerate() {
+                let entries = plan.entries.get(phase.start..phase.end()).ok_or(
+                    BehaviorError::InvalidPhaseIndex {
+                        phase_index,
+                        phases_len: plan.phases.len(),
+                    },
+                )?;
+                registry.validate_phase_entries(entries)?;
             }
-            registry.validate_phase(phase)?;
         }
         Ok(plan)
     }
 
     pub fn serialize(&self) -> Result<SerializedPlan, BehaviorError> {
         let mut phases = Vec::with_capacity(self.phases.len());
-        for phase in &self.phases {
-            phases.push(phase.serialize()?);
+        for (phase_index, phase) in self.phases.iter().enumerate() {
+            let entries = self
+                .entries
+                .get(phase.start..phase.end())
+                .ok_or(BehaviorError::InvalidPhaseIndex {
+                    phase_index,
+                    phases_len: self.phases.len(),
+                })?
+                .iter()
+                .map(|entry| entry.to_serialized())
+                .collect::<Result<Vec<_>, _>>()?;
+            phases.push(SerializedPhase { entries });
         }
         Ok(SerializedPlan { phases })
     }
@@ -302,6 +394,18 @@ impl PhaseBuilder {
         T: Behavior,
     {
         self.phase.add(value)?;
+        Ok(self)
+    }
+
+    pub fn add_with_registry<T>(
+        &mut self,
+        registry: &BehaviorRegistry,
+        value: T,
+    ) -> Result<&mut Self, BehaviorError>
+    where
+        T: Behavior,
+    {
+        self.phase.add_with_registry(registry, value)?;
         Ok(self)
     }
 
@@ -349,7 +453,8 @@ impl SerializedPhase {
             phase.push_runtime(entry.compile(registry)?)?;
         }
 
-        registry.validate_phase(&phase)?;
+        #[cfg(debug_assertions)]
+        registry.validate_phase_entries(&phase.entries)?;
         Ok(phase)
     }
 }
@@ -362,12 +467,17 @@ pub struct SerializedPlan {
 
 impl SerializedPlan {
     pub fn compile(self, registry: &mut BehaviorRegistry) -> Result<RuntimePlan, BehaviorError> {
-        let mut phases = Vec::with_capacity(self.phases.len());
+        let total_entries = self
+            .phases
+            .iter()
+            .map(|phase| phase.entries.len())
+            .sum::<usize>();
+        let mut plan = RuntimePlan::new();
+        plan.entries.reserve(total_entries);
+        plan.phases.reserve(self.phases.len());
         for phase in self.phases {
-            phases.push(phase.compile(registry)?);
+            plan.push_phase(phase.compile(registry)?);
         }
-        let plan = RuntimePlan { phases };
-        plan.validate(registry)?;
         Ok(plan)
     }
 }
@@ -383,7 +493,7 @@ pub struct SerializedBehaviorPlan {
 
 struct ApplyRuntimePhase {
     entity: Entity,
-    entries: Vec<RuntimeBehavior>,
+    entries: SmallVec<[RuntimeBehavior; 4]>,
 }
 
 impl Command for ApplyRuntimePhase {
@@ -449,10 +559,10 @@ impl BehaviorPlan {
         registry: &mut BehaviorRegistry,
     ) -> Result<Self, BehaviorError> {
         let plan = serialized.plan.compile(registry)?;
-        if serialized.phase_index > plan.phases.len() {
+        if serialized.phase_index > plan.phase_count() {
             return Err(BehaviorError::InvalidPhaseIndex {
                 phase_index: serialized.phase_index,
-                phases_len: plan.phases.len(),
+                phases_len: plan.phase_count(),
             });
         }
 
@@ -473,10 +583,10 @@ impl BehaviorPlan {
             return Ok(None);
         };
 
-        let Some(phase) = self.plan.phases.get(self.phase_index) else {
+        let Some(phase_entries) = self.plan.phase_entries(self.phase_index) else {
             return Err(BehaviorError::InvalidPhaseIndex {
                 phase_index: self.phase_index,
-                phases_len: self.plan.phases.len(),
+                phases_len: self.plan.phase_count(),
             });
         };
 
@@ -487,9 +597,9 @@ impl BehaviorPlan {
             saw_cancelled: false,
             saw_error: false,
         };
-        rebuilt.entries.reserve(phase.entries.len());
+        rebuilt.entries.reserve(phase_entries.len());
 
-        for entry in &phase.entries {
+        for entry in phase_entries {
             let meta =
                 registry
                     .meta(entry.id)
@@ -603,7 +713,7 @@ impl BehaviorPlan {
                     match outcome {
                         BehaviorPlanState::Success => {
                             self.phase_index += 1;
-                            if self.phase_index >= self.plan.phases.len() {
+                            if self.phase_index >= self.plan.phase_count() {
                                 self.state = BehaviorPlanState::Success;
                                 return Ok(());
                             }
@@ -624,7 +734,7 @@ impl BehaviorPlan {
                     }
                 }
                 None => {
-                    if self.phase_index >= self.plan.phases.len() {
+                    if self.phase_index >= self.plan.phase_count() {
                         self.state = BehaviorPlanState::Success;
                         return Ok(());
                     }
@@ -645,17 +755,19 @@ impl BehaviorPlan {
         entity: Entity,
         commands: &mut Commands<'_, '_>,
     ) -> Result<(), BehaviorError> {
-        let phase =
+        let phase_entries =
             self.plan
-                .phases
-                .get(self.phase_index)
+                .phase_entries(self.phase_index)
                 .ok_or(BehaviorError::InvalidPhaseIndex {
                     phase_index: self.phase_index,
-                    phases_len: self.plan.phases.len(),
+                    phases_len: self.plan.phase_count(),
                 })?;
 
-        let active_phase = phase.build_active_phase();
-        let entries = phase.entries.clone();
+        let active_phase = ActivePhase::from_runtime_entries(phase_entries);
+        let entries = phase_entries
+            .iter()
+            .cloned()
+            .collect::<SmallVec<[RuntimeBehavior; 4]>>();
         commands.queue(ApplyRuntimePhase { entity, entries });
 
         self.active_phase = Some(active_phase);

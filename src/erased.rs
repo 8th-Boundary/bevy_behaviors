@@ -98,11 +98,23 @@ impl RuntimeBehavior {
         &mut self,
         registry: &mut crate::BehaviorRegistry,
     ) -> Result<(), BehaviorError> {
-        let lanes = registry
-            .lanes
-            .mask_from_names(self.meta.lane_names.iter().copied())?;
-        self.meta.lanes = lanes;
-        self.lanes = lanes;
+        let meta = registry
+            .meta(self.id)
+            .copied()
+            .ok_or(BehaviorError::MissingRegistryEntry {
+                id: self.id,
+                kind_name: self.meta.kind_name,
+            })?;
+
+        if meta.kind_name != self.meta.kind_name || meta.lane_names != self.meta.lane_names {
+            return Err(BehaviorError::BehaviorMetaMismatch {
+                id: self.id,
+                kind_name: self.meta.kind_name,
+            });
+        }
+
+        self.meta.lanes = meta.lanes;
+        self.lanes = meta.lanes;
         Ok(())
     }
 

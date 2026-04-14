@@ -1,5 +1,6 @@
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
+use smallvec::SmallVec;
 
 use super::behaviors::{Rotate, Scale, Tint, Translate};
 use super::config::BenchConfig;
@@ -37,6 +38,44 @@ enum BenchEntry {
     Tint(Tint),
 }
 
+type BenchBundle = (
+    BenchEntity,
+    BenchPosition,
+    BenchRotation,
+    BenchScale,
+    BenchColor,
+    BehaviorPlan,
+);
+
+type PreloadedBenchBundle = (
+    BenchEntity,
+    BenchPosition,
+    BenchRotation,
+    BenchScale,
+    BenchColor,
+    Translate,
+    Rotate,
+    Scale,
+    Tint,
+    BehaviorPlan,
+);
+
+pub(crate) struct PreparedBenchSetup {
+    translate_id: BehaviorId,
+    rotate_id: BehaviorId,
+    scale_id: BehaviorId,
+    tint_id: BehaviorId,
+    pub(crate) bundles: Vec<BenchBundle>,
+}
+
+pub(crate) struct PreparedPreloadedBenchSetup {
+    translate_id: BehaviorId,
+    rotate_id: BehaviorId,
+    scale_id: BehaviorId,
+    tint_id: BehaviorId,
+    pub(crate) bundles: Vec<PreloadedBenchBundle>,
+}
+
 #[allow(dead_code)]
 pub(crate) fn setup_bench(
     mut commands: Commands,
@@ -49,14 +88,66 @@ pub(crate) fn setup_bench(
 }
 
 #[allow(dead_code)]
-pub(crate) fn setup_bench_world(
+pub(crate) fn setup_bench_world(world: &mut World) {
+    let config = *world.resource::<BenchConfig>();
+    let PreparedBenchSetup {
+        translate_id,
+        rotate_id,
+        scale_id,
+        tint_id,
+        bundles,
+    } = {
+        let mut registry = world.resource_mut::<BehaviorRegistry>();
+        match prepare_bench_setup(&mut registry, &config) {
+            Ok(setup) => setup,
+            Err(error) => panic!("failed to seed behaviors stress bench: {error}"),
+        }
+    };
+
+    world.spawn_batch(bundles);
+
+    println!(
+        "registered behaviors: Translate={}, Rotate={}, Scale={}, Tint={}",
+        translate_id, rotate_id, scale_id, tint_id
+    );
+    println!("spawned {} benchmark entities", config.entities);
+}
+
+#[allow(dead_code)]
+pub(crate) fn setup_bench_preloaded(
     mut commands: Commands,
     mut registry: ResMut<BehaviorRegistry>,
     config: Res<BenchConfig>,
 ) {
-    if let Err(error) = setup_bench_impl(&mut commands, &mut registry, &config, false) {
+    if let Err(error) = setup_bench_preloaded_impl(&mut commands, &mut registry, &config, true) {
         panic!("failed to seed behaviors stress bench: {error}");
     }
+}
+
+#[allow(dead_code)]
+pub(crate) fn setup_bench_world_preloaded(world: &mut World) {
+    let config = *world.resource::<BenchConfig>();
+    let PreparedPreloadedBenchSetup {
+        translate_id,
+        rotate_id,
+        scale_id,
+        tint_id,
+        bundles,
+    } = {
+        let mut registry = world.resource_mut::<BehaviorRegistry>();
+        match prepare_preloaded_bench_setup(&mut registry, &config) {
+            Ok(setup) => setup,
+            Err(error) => panic!("failed to seed preloaded behaviors stress bench: {error}"),
+        }
+    };
+
+    world.spawn_batch(bundles);
+
+    println!(
+        "registered behaviors: Translate={}, Rotate={}, Scale={}, Tint={}",
+        translate_id, rotate_id, scale_id, tint_id
+    );
+    println!("spawned {} preloaded benchmark entities", config.entities);
 }
 
 fn setup_bench_impl(
@@ -65,18 +156,72 @@ fn setup_bench_impl(
     config: &BenchConfig,
     log: bool,
 ) -> Result<(), BehaviorError> {
+    let PreparedBenchSetup {
+        translate_id,
+        rotate_id,
+        scale_id,
+        tint_id,
+        bundles,
+    } = prepare_bench_setup(registry, config)?;
+
+    commands.spawn_batch(bundles);
+
+    if log {
+        println!(
+            "registered behaviors: Translate={}, Rotate={}, Scale={}, Tint={}",
+            translate_id, rotate_id, scale_id, tint_id
+        );
+        println!("spawned {} benchmark entities", config.entities);
+    }
+
+    Ok(())
+}
+
+fn setup_bench_preloaded_impl(
+    commands: &mut Commands,
+    registry: &mut BehaviorRegistry,
+    config: &BenchConfig,
+    log: bool,
+) -> Result<(), BehaviorError> {
+    let PreparedPreloadedBenchSetup {
+        translate_id,
+        rotate_id,
+        scale_id,
+        tint_id,
+        bundles,
+    } = prepare_preloaded_bench_setup(registry, config)?;
+
+    commands.spawn_batch(bundles);
+
+    if log {
+        println!(
+            "registered behaviors: Translate={}, Rotate={}, Scale={}, Tint={}",
+            translate_id, rotate_id, scale_id, tint_id
+        );
+        println!("spawned {} preloaded benchmark entities", config.entities);
+    }
+
+    Ok(())
+}
+
+pub(crate) fn prepare_bench_setup(
+    registry: &mut BehaviorRegistry,
+    config: &BenchConfig,
+) -> Result<PreparedBenchSetup, BehaviorError> {
     let translate_id = registry.register::<Translate>()?;
     let rotate_id = registry.register::<Rotate>()?;
     let scale_id = registry.register::<Scale>()?;
     let tint_id = registry.register::<Tint>()?;
+
+    let mut bundles = Vec::with_capacity(config.entities);
+    let mut phase_entries = SmallVec::<[BenchEntry; 4]>::new();
 
     for entity_index in 0..config.entities {
         let position = BenchPosition(Vec3::ZERO);
         let rotation = BenchRotation(Quat::IDENTITY);
         let scale = BenchScale(Vec3::splat(1.0));
         let color = BenchColor(Color::WHITE);
-        let plan = build_plan(entity_index, config)?;
-        let plan = plan.compile(registry)?;
+        let plan = build_plan(entity_index, config, registry, &mut phase_entries)?;
         let phase_index = if config.offset == 0 {
             0
         } else {
@@ -86,38 +231,92 @@ fn setup_bench_impl(
         let mut queue_plan = BehaviorPlan::new(plan);
         queue_plan.phase_index = phase_index;
 
-        commands.spawn((BenchEntity, position, rotation, scale, color, queue_plan));
+        bundles.push((BenchEntity, position, rotation, scale, color, queue_plan));
     }
 
-    if log {
-        println!(
-            "registered behaviors: Translate={translate_id}, Rotate={rotate_id}, Scale={scale_id}, Tint={tint_id}"
-        );
-        println!("spawned {} benchmark entities", config.entities);
-    }
-
-    Ok(())
+    Ok(PreparedBenchSetup {
+        translate_id,
+        rotate_id,
+        scale_id,
+        tint_id,
+        bundles,
+    })
 }
 
-fn build_plan(entity_index: usize, config: &BenchConfig) -> Result<Plan, BehaviorError> {
+pub(crate) fn prepare_preloaded_bench_setup(
+    registry: &mut BehaviorRegistry,
+    config: &BenchConfig,
+) -> Result<PreparedPreloadedBenchSetup, BehaviorError> {
+    let translate_id = registry.register::<Translate>()?;
+    let rotate_id = registry.register::<Rotate>()?;
+    let scale_id = registry.register::<Scale>()?;
+    let tint_id = registry.register::<Tint>()?;
+
+    let mut bundles = Vec::with_capacity(config.entities);
+    let mut phase_entries = SmallVec::<[BenchEntry; 4]>::new();
+
+    for entity_index in 0..config.entities {
+        let position = BenchPosition(Vec3::ZERO);
+        let rotation = BenchRotation(Quat::IDENTITY);
+        let scale = BenchScale(Vec3::splat(1.0));
+        let color = BenchColor(Color::WHITE);
+        let plan = build_plan(entity_index, config, registry, &mut phase_entries)?;
+        let phase_index = if config.offset == 0 {
+            0
+        } else {
+            entity_index.wrapping_mul(config.offset) % config.phases
+        };
+
+        let mut queue_plan = BehaviorPlan::new(plan);
+        queue_plan.phase_index = phase_index;
+
+        bundles.push((
+            BenchEntity,
+            position,
+            rotation,
+            scale,
+            color,
+            inactive_translate(),
+            inactive_rotate(),
+            inactive_scale(),
+            inactive_tint(),
+            queue_plan,
+        ));
+    }
+
+    Ok(PreparedPreloadedBenchSetup {
+        translate_id,
+        rotate_id,
+        scale_id,
+        tint_id,
+        bundles,
+    })
+}
+
+fn build_plan(
+    entity_index: usize,
+    config: &BenchConfig,
+    registry: &BehaviorRegistry,
+    phase_entries: &mut SmallVec<[BenchEntry; 4]>,
+) -> Result<Plan, BehaviorError> {
     let mut plan = Plan::builder();
 
     for phase_index in 0..config.phases {
-        let entries = build_phase_entries(entity_index, phase_index, config);
+        fill_phase_entries(phase_entries, entity_index, phase_index, config);
         plan.phase(|phase| {
-            for entry in entries {
+            for entry in phase_entries.drain(..) {
                 match entry {
                     BenchEntry::Translate(value) => {
-                        phase.add(value)?;
+                        phase.add_with_registry(registry, value)?;
                     }
                     BenchEntry::Rotate(value) => {
-                        phase.add(value)?;
+                        phase.add_with_registry(registry, value)?;
                     }
                     BenchEntry::Scale(value) => {
-                        phase.add(value)?;
+                        phase.add_with_registry(registry, value)?;
                     }
                     BenchEntry::Tint(value) => {
-                        phase.add(value)?;
+                        phase.add_with_registry(registry, value)?;
                     }
                 }
             }
@@ -129,11 +328,13 @@ fn build_plan(entity_index: usize, config: &BenchConfig) -> Result<Plan, Behavio
     plan.build()
 }
 
-fn build_phase_entries(
+fn fill_phase_entries(
+    entries: &mut SmallVec<[BenchEntry; 4]>,
     entity_index: usize,
     phase_index: usize,
     config: &BenchConfig,
-) -> Vec<BenchEntry> {
+) {
+    entries.clear();
     let mut rng = SplitMix64::new(seed_for(entity_index, phase_index));
     let mut kinds = [
         BenchKind::Translate,
@@ -151,11 +352,8 @@ fn build_phase_entries(
     }
     .min(kinds.len());
 
-    kinds
-        .into_iter()
-        .take(count)
-        .enumerate()
-        .map(|(slot, kind)| match kind {
+    for (slot, kind) in kinds.into_iter().take(count).enumerate() {
+        entries.push(match kind {
             BenchKind::Translate => {
                 BenchEntry::Translate(make_translate(entity_index, phase_index, slot, &mut rng))
             }
@@ -168,8 +366,24 @@ fn build_phase_entries(
             BenchKind::Tint => {
                 BenchEntry::Tint(make_tint(entity_index, phase_index, slot, &mut rng))
             }
-        })
-        .collect()
+        });
+    }
+}
+
+fn inactive_translate() -> Translate {
+    Translate::new(Vec3::ZERO, Vec3::ZERO, 0.0)
+}
+
+fn inactive_rotate() -> Rotate {
+    Rotate::new(Quat::IDENTITY, Quat::IDENTITY, 0.0)
+}
+
+fn inactive_scale() -> Scale {
+    Scale::new(Vec3::splat(1.0), Vec3::splat(1.0), 0.0)
+}
+
+fn inactive_tint() -> Tint {
+    Tint::new(Color::WHITE, Color::WHITE, 0.0)
 }
 
 fn make_translate(

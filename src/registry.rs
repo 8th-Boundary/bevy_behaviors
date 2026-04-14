@@ -1,7 +1,8 @@
 use bevy_ecs::prelude::Resource;
 use bevy_ecs::world::EntityRef;
 use bevy_ecs::world::EntityWorldMut;
-use std::collections::{HashMap, HashSet};
+use smallvec::SmallVec;
+use std::collections::HashMap;
 
 use crate::erased::RuntimeBehavior;
 use crate::error::BehaviorError;
@@ -193,10 +194,14 @@ impl BehaviorRegistry {
     }
 
     pub fn validate_phase(&self, phase: &RuntimePhase) -> Result<(), BehaviorError> {
-        let mut seen = HashSet::new();
+        self.validate_phase_entries(&phase.entries)
+    }
+
+    pub fn validate_phase_entries(&self, entries: &[RuntimeBehavior]) -> Result<(), BehaviorError> {
+        let mut seen = SmallVec::<[BehaviorId; 8]>::new();
         let mut used_lanes: LaneMask = 0;
-        for entry in &phase.entries {
-            if !seen.insert(entry.id) {
+        for entry in entries {
+            if seen.iter().any(|seen_id| *seen_id == entry.id) {
                 let kind_name = self
                     .by_id
                     .get(&entry.id)
@@ -204,6 +209,7 @@ impl BehaviorRegistry {
                     .unwrap_or("<behavior>");
                 return Err(BehaviorError::duplicate_in_phase(entry.id, kind_name));
             }
+            seen.push(entry.id);
             let Some(meta) = self.by_id.get(&entry.id).copied() else {
                 return Err(BehaviorError::MissingRegistryEntry {
                     id: entry.id,

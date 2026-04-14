@@ -173,8 +173,8 @@ fn build_inspector_text(
                 entry.status
             ));
         }
-    } else if let Some(phase) = plan.plan.phases.get(plan.phase_index) {
-        for (index, entry) in phase.entries.iter().enumerate() {
+    } else if let Some(phase) = plan.plan.phase_entries(plan.phase_index) {
+        for (index, entry) in phase.iter().enumerate() {
             let meta = registry.meta(entry.id).copied();
             let kind_name = meta.map_or("<behavior>", |meta| meta.kind_name);
             let lanes = registry.lanes_to_string(entry.lanes);
@@ -195,7 +195,7 @@ fn build_inspector_text(
 }
 
 fn phase_label(plan: &BehaviorPlan) -> String {
-    let total_phases = plan.plan.phases.len();
+    let total_phases = plan.plan.phase_count();
 
     if total_phases == 0 {
         "0/0".to_string()

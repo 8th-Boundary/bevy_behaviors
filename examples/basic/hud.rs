@@ -276,7 +276,7 @@ fn build_hud_text(
 }
 
 fn phase_label(plan: &BehaviorPlan) -> String {
-    let total_phases = plan.plan.phases.len();
+    let total_phases = plan.plan.phase_count();
 
     if plan.state == BehaviorPlanState::Idle {
         "idle".to_string()

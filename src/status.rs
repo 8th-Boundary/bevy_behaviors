@@ -3,6 +3,7 @@ use bevy_ecs::prelude::Entity;
 use bevy_ecs::system::Command;
 use bevy_ecs::world::World;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 use std::fmt;
 use std::str::FromStr;
 
@@ -20,22 +21,27 @@ pub struct BehaviorStatusChanged {
 
 /// Deferred command that applies a batch of behavior status changes.
 #[derive(Debug)]
-pub struct BehaviorStatusBatch(pub Vec<BehaviorStatusChanged>);
+pub struct BehaviorStatusBatch(pub SmallVec<[BehaviorStatusChanged; 16]>);
 
 impl Command for BehaviorStatusBatch {
     fn apply(self, world: &mut World) {
-        let mut dirty_entities = Vec::with_capacity(self.0.len());
+        let mut dirty_entities: SmallVec<[Entity; 16]> = SmallVec::new();
         for message in self.0 {
-            let Ok(mut entity) = world.get_entity_mut(message.entity) else {
-                continue;
+            let entity = message.entity;
+            let changed = {
+                let Ok(mut entity) = world.get_entity_mut(entity) else {
+                    continue;
+                };
+
+                let Some(mut plan) = entity.get_mut::<BehaviorPlan>() else {
+                    continue;
+                };
+
+                plan.apply_status_change(message.id, message.new_status)
             };
 
-            let Some(mut plan) = entity.get_mut::<BehaviorPlan>() else {
-                continue;
-            };
-
-            if plan.apply_status_change(message.id, message.new_status) {
-                dirty_entities.push(entity.id());
+            if changed {
+                dirty_entities.push(entity);
             }
         }
 

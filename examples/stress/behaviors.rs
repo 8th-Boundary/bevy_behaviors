@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 
 use super::scene::{BenchColor, BenchEntity, BenchPosition, BenchRotation, BenchScale};
 
@@ -9,6 +10,13 @@ const LANE_ROTATE: [&str; 1] = ["stress.rotate"];
 const LANE_SCALE: [&str; 1] = ["stress.scale"];
 const LANE_TINT: [&str; 1] = ["stress.tint"];
 const EPSILON: f32 = 0.0001;
+type StatusChanges = SmallVec<[BehaviorStatusChanged; 16]>;
+
+fn flush_status_changes(commands: &mut Commands<'_, '_>, status_changes: &mut StatusChanges) {
+    if !status_changes.is_empty() {
+        commands.queue(BehaviorStatusBatch(std::mem::take(status_changes)));
+    }
+}
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, Behavior)]
 #[behavior(lanes = LANE_TRANSLATE)]
@@ -92,10 +100,11 @@ impl Tint {
 
 pub(crate) fn translate_system(
     mut commands: Commands,
+    mut status_changes: Local<'_, StatusChanges>,
     mut query: Query<(Entity, &mut BenchPosition, &mut Translate), With<BenchEntity>>,
 ) {
     let id = Translate::id();
-    let mut status_changes = Vec::new();
+    status_changes.clear();
 
     for (entity, mut position, mut translate) in &mut query {
         if !translate.status.is_active() {
@@ -127,17 +136,16 @@ pub(crate) fn translate_system(
         }
     }
 
-    if !status_changes.is_empty() {
-        commands.queue(BehaviorStatusBatch(status_changes));
-    }
+    flush_status_changes(&mut commands, &mut status_changes);
 }
 
 pub(crate) fn rotate_system(
     mut commands: Commands,
+    mut status_changes: Local<'_, StatusChanges>,
     mut query: Query<(Entity, &mut BenchRotation, &mut Rotate), With<BenchEntity>>,
 ) {
     let id = Rotate::id();
-    let mut status_changes = Vec::new();
+    status_changes.clear();
 
     for (entity, mut rotation, mut rotate) in &mut query {
         if !rotate.status.is_active() {
@@ -169,17 +177,16 @@ pub(crate) fn rotate_system(
         }
     }
 
-    if !status_changes.is_empty() {
-        commands.queue(BehaviorStatusBatch(status_changes));
-    }
+    flush_status_changes(&mut commands, &mut status_changes);
 }
 
 pub(crate) fn scale_system(
     mut commands: Commands,
+    mut status_changes: Local<'_, StatusChanges>,
     mut query: Query<(Entity, &mut BenchScale, &mut Scale), With<BenchEntity>>,
 ) {
     let id = Scale::id();
-    let mut status_changes = Vec::new();
+    status_changes.clear();
 
     for (entity, mut scale_value, mut scale) in &mut query {
         if !scale.status.is_active() {
@@ -211,17 +218,16 @@ pub(crate) fn scale_system(
         }
     }
 
-    if !status_changes.is_empty() {
-        commands.queue(BehaviorStatusBatch(status_changes));
-    }
+    flush_status_changes(&mut commands, &mut status_changes);
 }
 
 pub(crate) fn tint_system(
     mut commands: Commands,
+    mut status_changes: Local<'_, StatusChanges>,
     mut query: Query<(Entity, &mut BenchColor, &mut Tint), With<BenchEntity>>,
 ) {
     let id = Tint::id();
-    let mut status_changes = Vec::new();
+    status_changes.clear();
 
     for (entity, mut color, mut tint) in &mut query {
         if !tint.status.is_active() {
@@ -266,7 +272,5 @@ pub(crate) fn tint_system(
         }
     }
 
-    if !status_changes.is_empty() {
-        commands.queue(BehaviorStatusBatch(status_changes));
-    }
+    flush_status_changes(&mut commands, &mut status_changes);
 }

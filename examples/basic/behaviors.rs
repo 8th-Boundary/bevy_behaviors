@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 
 use super::scene::DemoCube;
 use super::util::{fmt_color, fmt_vec3, fmt_yaw_deg};
@@ -10,6 +11,13 @@ const LANE_ROTATE: [&str; 1] = ["basic.rotate"];
 const LANE_SCALE: [&str; 1] = ["basic.scale"];
 const LANE_COLOR: [&str; 1] = ["basic.color"];
 const EPSILON: f32 = 0.01;
+type StatusChanges = SmallVec<[BehaviorStatusChanged; 16]>;
+
+fn flush_status_changes(commands: &mut Commands<'_, '_>, status_changes: &mut StatusChanges) {
+    if !status_changes.is_empty() {
+        commands.queue(BehaviorStatusBatch(std::mem::take(status_changes)));
+    }
+}
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, Behavior)]
 #[behavior(lanes = LANE_TRANSLATE)]
@@ -158,11 +166,12 @@ impl BehaviorDescribe for Tint {
 pub(crate) fn translate_system(
     time: Res<Time>,
     mut commands: Commands,
+    mut status_changes: Local<'_, StatusChanges>,
     mut query: Query<(Entity, &mut Transform, &mut Translate), With<DemoCube>>,
 ) {
     let delta = time.delta_secs();
     let id = Translate::id();
-    let mut status_changes = Vec::new();
+    status_changes.clear();
 
     for (entity, mut transform, mut translate) in &mut query {
         if !translate.status.is_active() {
@@ -193,19 +202,18 @@ pub(crate) fn translate_system(
         }
     }
 
-    if !status_changes.is_empty() {
-        commands.queue(BehaviorStatusBatch(status_changes));
-    }
+    flush_status_changes(&mut commands, &mut status_changes);
 }
 
 pub(crate) fn rotate_system(
     time: Res<Time>,
     mut commands: Commands,
+    mut status_changes: Local<'_, StatusChanges>,
     mut query: Query<(Entity, &mut Transform, &mut Rotate), With<DemoCube>>,
 ) {
     let delta = time.delta_secs();
     let id = Rotate::id();
-    let mut status_changes = Vec::new();
+    status_changes.clear();
 
     for (entity, mut transform, mut rotate) in &mut query {
         if !rotate.status.is_active() {
@@ -236,19 +244,18 @@ pub(crate) fn rotate_system(
         }
     }
 
-    if !status_changes.is_empty() {
-        commands.queue(BehaviorStatusBatch(status_changes));
-    }
+    flush_status_changes(&mut commands, &mut status_changes);
 }
 
 pub(crate) fn scale_system(
     time: Res<Time>,
     mut commands: Commands,
+    mut status_changes: Local<'_, StatusChanges>,
     mut query: Query<(Entity, &mut Transform, &mut Scale), With<DemoCube>>,
 ) {
     let delta = time.delta_secs();
     let id = Scale::id();
-    let mut status_changes = Vec::new();
+    status_changes.clear();
 
     for (entity, mut transform, mut scale) in &mut query {
         if !scale.status.is_active() {
@@ -279,20 +286,19 @@ pub(crate) fn scale_system(
         }
     }
 
-    if !status_changes.is_empty() {
-        commands.queue(BehaviorStatusBatch(status_changes));
-    }
+    flush_status_changes(&mut commands, &mut status_changes);
 }
 
 pub(crate) fn tint_system(
     time: Res<Time>,
     mut commands: Commands,
+    mut status_changes: Local<'_, StatusChanges>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut query: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &mut Tint), With<DemoCube>>,
 ) {
     let delta = time.delta_secs();
     let id = Tint::id();
-    let mut status_changes = Vec::new();
+    status_changes.clear();
 
     for (entity, material_handle, mut tint) in &mut query {
         if !tint.status.is_active() {
@@ -349,7 +355,5 @@ pub(crate) fn tint_system(
         }
     }
 
-    if !status_changes.is_empty() {
-        commands.queue(BehaviorStatusBatch(status_changes));
-    }
+    flush_status_changes(&mut commands, &mut status_changes);
 }
