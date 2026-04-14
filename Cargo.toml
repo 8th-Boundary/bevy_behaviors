@@ -26,8 +26,9 @@ bevy_toggleables = { path = "../bevy_toggleables", optional = true }
 bevy_behaviors_derive = { path = "bevy_behaviors_derive", optional = true }
 
 [dev-dependencies]
-bevy = { version = "0.18.1", features = ["serialize"] }
+bevy = { version = "0.18.1", features = ["serialize", "bevy_dev_tools"] }
 criterion = { version = "0.5", default-features = true }
+bytemuck = "1"
 
 [[example]]
 name = "basic"

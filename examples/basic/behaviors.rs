@@ -131,6 +131,7 @@ impl BehaviorDescribe for Scale {
 #[behavior_component(lanes = LANE_COLOR)]
 pub(crate) struct Tint {
     start: Color,
+    pub(crate) current: Color,
     end: Color,
     speed: f32,
     status: BehaviorStatus,
@@ -140,6 +141,7 @@ impl Tint {
     pub(crate) fn new(start: Color, end: Color, speed: f32) -> Self {
         Self {
             start,
+            current: start,
             end,
             speed,
             status: BehaviorStatus::Inactive,
@@ -293,8 +295,11 @@ pub(crate) fn tint_system(
     time: Res<Time>,
     mut commands: Commands,
     mut status_changes: Local<'_, StatusChanges>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut query: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &mut Tint), With<DemoCube>>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut query: Query<
+        (Entity, Option<&MeshMaterial3d<StandardMaterial>>, &mut Tint),
+        With<DemoCube>,
+    >,
 ) {
     let delta = time.delta_secs();
     let id = Tint::id();
@@ -306,20 +311,7 @@ pub(crate) fn tint_system(
         }
 
         let previous = tint.status;
-        let Some(material) = materials.get_mut(&material_handle.0) else {
-            tint.status = BehaviorStatus::Error;
-            if tint.status != previous {
-                status_changes.push(BehaviorStatusChanged {
-                    entity,
-                    id,
-                    new_status: tint.status,
-                });
-            }
-            tint.status = BehaviorStatus::Inactive;
-            continue;
-        };
-
-        let current = material.base_color.to_srgba();
+        let current = tint.current.to_srgba();
         let target = tint.end.to_srgba();
         let step = (tint.speed * delta).clamp(0.0, 1.0);
         let next = Color::srgba(
@@ -335,11 +327,19 @@ pub(crate) fn tint_system(
             + (next_srgba.blue - target.blue).abs()
             + (next_srgba.alpha - target.alpha).abs();
 
-        material.base_color = next;
+        tint.current = next;
 
         if error <= EPSILON {
-            material.base_color = tint.end;
+            tint.current = tint.end;
             tint.status = BehaviorStatus::Success;
+        }
+
+        if let Some(material_handle) = material_handle {
+            if let Some(materials) = materials.as_deref_mut() {
+                if let Some(material) = materials.get_mut(&material_handle.0) {
+                    material.base_color = tint.current;
+                }
+            }
         }
 
         if tint.status != previous {
