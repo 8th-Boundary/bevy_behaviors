@@ -1,118 +1,95 @@
+use bevy_ecs::entity::Entity;
 use bevy_ecs::entity::EntityHashSet;
-use bevy_ecs::prelude::Component;
-use bevy_ecs::prelude::Resource;
-use bevy_ecs::prelude::{Commands, Entity};
+use bevy_ecs::prelude::{Component, Commands, Resource};
 use bevy_ecs::system::Command;
-use bevy_ecs::world::EntityRef;
 use bevy_ecs::world::World;
-use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use std::fmt;
 
-use crate::erased::{RuntimeBehavior, SerializedBehavior};
+use crate::behavior::{behavior_runtime_info, BehaviorRuntimeInfo};
+use crate::codec::align_up;
 use crate::error::BehaviorError;
-use crate::id::BehaviorId;
-use crate::lane::LaneMask;
-use crate::registry::{BehaviorMeta, BehaviorRegistry};
-use crate::{Behavior, BehaviorPlanState, BehaviorStatus};
+use crate::state::{BehaviorState, BehaviorTransition, PhaseStatus};
+pub use crate::state::PlanState;
 
-/// Runtime-only bookkeeping for the currently active phase.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivePhase {
-    pub entries: SmallVec<[ActiveEntry; 4]>,
-    slot_lookup: SmallVec<[(BehaviorId, usize); 4]>,
-    pub remaining: u32,
-    pub saw_cancelled: bool,
-    pub saw_error: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BehaviorEntry {
+    pub type_id: core::any::TypeId,
+    pub offset: u32,
+    pub len: u32,
 }
 
-impl ActivePhase {
-    fn rebuild_slot_lookup(&mut self) {
-        self.slot_lookup.clear();
-        self.slot_lookup.reserve(self.entries.len());
-        for (index, entry) in self.entries.iter().enumerate() {
-            self.slot_lookup.push((entry.id, index));
-        }
-        self.slot_lookup.sort_unstable_by_key(|(id, _)| *id);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Phase {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Phase {
+    #[inline]
+    pub const fn len(self) -> usize {
+        (self.end - self.start) as usize
     }
 
-    fn from_runtime_entries(entries: &[RuntimeBehavior]) -> Self {
-        let mut active = Self::default();
-        active.entries.reserve(entries.len());
-
-        for entry in entries {
-            let status = entry.status();
-            if !status.is_terminal() {
-                active.remaining += 1;
-            }
-            match status {
-                BehaviorStatus::Cancelled => active.saw_cancelled = true,
-                BehaviorStatus::Error => active.saw_error = true,
-                _ => {}
-            }
-            active.entries.push(ActiveEntry {
-                id: entry.id,
-                lanes: entry.lanes,
-                status: if status.is_terminal() {
-                    status
-                } else {
-                    BehaviorStatus::Running
-                },
-            });
-        }
-
-        active.rebuild_slot_lookup();
-        active
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.start == self.end
     }
+}
 
-    fn slot_index(&self, id: BehaviorId) -> Option<usize> {
-        if self.slot_lookup.len() <= 8 {
-            self.slot_lookup
-                .iter()
-                .find(|(entry_id, _)| *entry_id == id)
-                .map(|(_, index)| *index)
-        } else {
-            self.slot_lookup
-                .binary_search_by_key(&id, |(entry_id, _)| *entry_id)
-                .ok()
-                .map(|index| self.slot_lookup[index].1)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhaseState {
+    pub index: u32,
+    pub started_tick: u32,
+    pub status: PhaseStatus,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhaseProgress {
+    pub total: u16,
+    pub running: u16,
+    pub success: u16,
+    pub cancelled: u16,
+    pub error: u16,
+}
+
+impl PhaseProgress {
+    #[inline]
+    pub fn new(total: usize) -> Self {
+        let total = u16::try_from(total).expect("phase contains too many behaviors for u16");
+        Self {
+            total,
+            running: total,
+            success: 0,
+            cancelled: 0,
+            error: 0,
         }
     }
 
-    pub fn outcome(&self) -> Option<BehaviorPlanState> {
-        if self.remaining > 0 {
-            return None;
-        }
+    #[inline]
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
 
-        if self.saw_error {
-            Some(BehaviorPlanState::Error)
-        } else if self.saw_cancelled {
-            Some(BehaviorPlanState::Cancelled)
-        } else {
-            Some(BehaviorPlanState::Success)
+    #[inline]
+    pub fn record_terminal(&mut self, state: BehaviorState) {
+        match state {
+            BehaviorState::Success => self.success = self.success.saturating_add(1),
+            BehaviorState::Cancelled => self.cancelled = self.cancelled.saturating_add(1),
+            BehaviorState::Error => self.error = self.error.saturating_add(1),
+            _ => {}
         }
     }
 }
 
-fn lane_names_to_string(names: &[&'static str]) -> String {
-    names.join(" | ")
-}
-
-/// Cached status for one active behavior entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActiveEntry {
-    pub id: BehaviorId,
-    pub lanes: LaneMask,
-    pub status: BehaviorStatus,
-}
-
-/// Dirty-entity queue for behavior plan activation and advancement.
 #[derive(Debug, Clone, Default, Resource)]
-pub struct BehaviorPlanWorkQueue {
+pub struct PlanWorkQueue {
     dirty: EntityHashSet,
     work: Vec<Entity>,
 }
 
-impl BehaviorPlanWorkQueue {
+impl PlanWorkQueue {
+    #[inline]
     pub fn enqueue(&mut self, entity: Entity) -> bool {
         if self.dirty.insert(entity) {
             self.work.push(entity);
@@ -122,661 +99,532 @@ impl BehaviorPlanWorkQueue {
         }
     }
 
+    #[inline]
     pub fn drain(&mut self) -> impl Iterator<Item = Entity> + '_ {
         self.dirty.clear();
         self.work.drain(..)
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.work.is_empty()
     }
 }
 
-/// Queue of plans that reached a terminal state and may need follow-up work.
 #[derive(Debug, Clone, Default, Resource)]
-pub struct BehaviorPlanCompletionQueue {
+pub struct PlanCompletionQueue {
     work: Vec<Entity>,
 }
 
-impl BehaviorPlanCompletionQueue {
+impl PlanCompletionQueue {
+    #[inline]
     pub fn enqueue(&mut self, entity: Entity) {
         self.work.push(entity);
     }
 
+    #[inline]
     pub fn drain(&mut self) -> std::vec::Drain<'_, Entity> {
         self.work.drain(..)
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.work.is_empty()
     }
 }
 
-/// Runtime phase composed of runtime behavior snapshots.
-#[derive(Debug, Clone, Default)]
-pub struct RuntimePhase {
-    pub entries: SmallVec<[RuntimeBehavior; 4]>,
-    used_lane_names: SmallVec<[&'static str; 4]>,
+#[derive(Component, Clone)]
+pub struct Plan {
+    pub state: PlanState,
+    pub current: PhaseState,
+    pub progress: PhaseProgress,
+    pub phases: SmallVec<[Phase; 4]>,
+    pub behaviors: SmallVec<[BehaviorEntry; 16]>,
+    pub data: Vec<u8>,
+    #[doc(hidden)]
+    runtime: SmallVec<[BehaviorRuntimeInfo; 16]>,
+    #[doc(hidden)]
+    current_states: SmallVec<[BehaviorState; 16]>,
 }
 
-impl RuntimePhase {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn builder() -> PhaseBuilder {
-        PhaseBuilder::new()
-    }
-
-    fn push_runtime(&mut self, entry: RuntimeBehavior) -> Result<(), BehaviorError> {
-        if self.entries.iter().any(|existing| existing.id == entry.id) {
-            return Err(BehaviorError::duplicate_in_phase(
-                entry.id,
-                entry.meta.kind_name,
-            ));
-        }
-
-        if self
-            .used_lane_names
-            .iter()
-            .any(|used| entry.meta.lane_names.contains(used))
-        {
-            return Err(BehaviorError::BehaviorLaneConflict {
-                id: entry.id,
-                kind_name: entry.meta.kind_name,
-                lanes: lane_names_to_string(entry.meta.lane_names),
-                occupied: lane_names_to_string(self.used_lane_names.as_slice()),
-            });
-        }
-
-        self.used_lane_names
-            .extend(entry.meta.lane_names.iter().copied());
-        self.entries.push(entry);
-        Ok(())
-    }
-
-    pub fn add<T>(&mut self, value: T) -> Result<&mut Self, BehaviorError>
-    where
-        T: Behavior,
-    {
-        let meta = BehaviorMeta::for_type::<T>()?;
-        let entry = RuntimeBehavior::with_meta(meta, value)?;
-        self.push_runtime(entry)?;
-        Ok(self)
-    }
-
-    pub fn add_with_registry<T>(
-        &mut self,
-        registry: &BehaviorRegistry,
-        value: T,
-    ) -> Result<&mut Self, BehaviorError>
-    where
-        T: Behavior,
-    {
-        let meta = BehaviorMeta::for_type::<T>()?;
-        let resolved =
-            registry
-                .meta(meta.id)
-                .copied()
-                .ok_or(BehaviorError::MissingRegistryEntry {
-                    id: meta.id,
-                    kind_name: meta.kind_name,
-                })?;
-
-        if resolved.kind_name != meta.kind_name || resolved.lane_names != meta.lane_names {
-            return Err(BehaviorError::BehaviorMetaMismatch {
-                id: meta.id,
-                kind_name: meta.kind_name,
-            });
-        }
-
-        let entry = RuntimeBehavior::with_meta(resolved, value)?;
-        self.push_runtime(entry)?;
-        Ok(self)
-    }
-
-    pub fn validate(&self, registry: &BehaviorRegistry) -> Result<(), BehaviorError> {
-        registry.validate_phase_entries(&self.entries)
-    }
-
-    pub fn build_active_phase(&self) -> ActivePhase {
-        ActivePhase::from_runtime_entries(&self.entries)
-    }
-
-    pub fn serialize(&self) -> Result<SerializedPhase, BehaviorError> {
-        let mut entries = Vec::with_capacity(self.entries.len());
-        for entry in &self.entries {
-            entries.push(entry.to_serialized()?);
-        }
-        Ok(SerializedPhase { entries })
-    }
-
-    pub fn compile(self, registry: &mut BehaviorRegistry) -> Result<Self, BehaviorError> {
-        let mut phase = self;
-        for entry in &mut phase.entries {
-            entry.resolve_lanes(registry)?;
-        }
-        #[cfg(debug_assertions)]
-        registry.validate_phase_entries(&phase.entries)?;
-        Ok(phase)
+impl fmt::Debug for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Plan")
+            .field("state", &self.state)
+            .field("current", &self.current)
+            .field("progress", &self.progress)
+            .field("phases", &self.phases)
+            .field("behaviors", &self.behaviors)
+            .field("data_len", &self.data.len())
+            .finish()
     }
 }
 
-/// Flat index range for one runtime phase inside a plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PhaseRange {
-    pub start: usize,
-    pub len: usize,
-}
-
-impl PhaseRange {
+impl Default for Plan {
     #[inline]
-    pub const fn end(self) -> usize {
-        self.start + self.len
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plan {
+    #[inline]
+    pub fn new() -> Self {
+        Self {
+            state: PlanState::Inactive,
+            current: PhaseState::default(),
+            progress: PhaseProgress::default(),
+            phases: SmallVec::new(),
+            behaviors: SmallVec::new(),
+            data: Vec::new(),
+            runtime: SmallVec::new(),
+            current_states: SmallVec::new(),
+        }
     }
 
     #[inline]
-    pub const fn is_empty(self) -> bool {
-        self.len == 0
-    }
-}
-
-/// Runtime plan composed of flat runtime behaviors and phase ranges.
-#[derive(Debug, Clone, Default)]
-pub struct RuntimePlan {
-    pub entries: Vec<RuntimeBehavior>,
-    pub phases: SmallVec<[PhaseRange; 8]>,
-}
-
-impl RuntimePlan {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn phase(&self, index: usize) -> Option<&Phase> {
+        self.phases.get(index)
     }
 
-    pub fn builder() -> PlanBuilder {
-        PlanBuilder::new()
+    #[inline]
+    pub fn current_phase(&self) -> Option<&Phase> {
+        self.phase(self.current.index as usize)
     }
 
+    #[inline]
+    pub fn behavior(&self, index: usize) -> Option<&BehaviorEntry> {
+        self.behaviors.get(index)
+    }
+
+    #[inline]
+    pub fn behavior_bytes(&self, index: usize) -> Option<&[u8]> {
+        let entry = self.behavior(index)?;
+        let start = entry.offset as usize;
+        let end = start + entry.len as usize;
+        self.data.get(start..end)
+    }
+
+    #[inline]
+    pub fn behavior_bytes_mut(&mut self, index: usize) -> Option<&mut [u8]> {
+        let entry = self.behavior(index)?;
+        let start = entry.offset as usize;
+        let end = start + entry.len as usize;
+        self.data.get_mut(start..end)
+    }
+
+    #[inline]
+    pub fn reset_runtime(&mut self) {
+        self.state = PlanState::Inactive;
+        self.current = PhaseState::default();
+        self.progress = PhaseProgress::default();
+        self.current_states.clear();
+    }
+
+    #[inline]
+    pub fn phase_behavior_count(&self, phase_index: usize) -> usize {
+        self.phase(phase_index).map_or(0, |phase| phase.len())
+    }
+
+    #[inline]
     pub fn phase_count(&self) -> usize {
         self.phases.len()
     }
 
-    pub fn phase_range(&self, index: usize) -> Option<PhaseRange> {
-        self.phases.get(index).copied()
-    }
-
-    pub fn phase_entries(&self, index: usize) -> Option<&[RuntimeBehavior]> {
-        let range = self.phase_range(index)?;
-        self.entries.get(range.start..range.end())
-    }
-
-    pub fn push_phase(&mut self, phase: RuntimePhase) -> &mut Self {
-        let start = self.entries.len();
-        self.entries.reserve(phase.entries.len());
-        self.entries.extend(phase.entries);
-        self.phases.push(PhaseRange {
-            start,
-            len: self.entries.len() - start,
-        });
-        self
-    }
-
-    pub fn validate(&self, registry: &BehaviorRegistry) -> Result<(), BehaviorError> {
-        for (phase_index, phase) in self.phases.iter().enumerate() {
-            registry.validate_phase_entries(self.entries.get(phase.start..phase.end()).ok_or(
-                BehaviorError::InvalidPhaseIndex {
-                    phase_index,
-                    phases_len: self.phases.len(),
-                },
-            )?)?;
+    pub(crate) fn apply_transition(&mut self, transition: BehaviorTransition) -> bool {
+        if self.current.status.is_terminal() || self.current.status.is_inactive() {
+            return false;
         }
+
+        let Some((slot, previous)) = self
+            .current_phase_behavior_slot(transition.type_id)
+            .and_then(|slot| self.current_states.get(slot).copied().map(|previous| (slot, previous)))
+        else {
+            return false;
+        };
+
+        debug_assert_eq!(
+            previous, transition.from,
+            "transition source state does not match the tracked behavior state"
+        );
+
+        if previous != transition.from {
+            return false;
+        }
+
+        if previous == transition.to {
+            return false;
+        }
+
+        if previous.is_terminal() {
+            return false;
+        }
+
+        self.current_states[slot] = transition.to;
+
+        if transition.to.is_active() {
+            return false;
+        }
+
+        if transition.to.is_terminal() {
+            self.progress.running = self.progress.running.saturating_sub(1);
+            self.progress.record_terminal(transition.to);
+
+            if self.progress.running == 0 {
+                self.current.status = self.phase_outcome_status().unwrap_or(PhaseStatus::Running);
+            }
+
+            return true;
+        }
+
+        false
+    }
+
+    pub(crate) fn drive(
+        &mut self,
+        entity: Entity,
+        commands: &mut Commands<'_, '_>,
+        tick: u32,
+    ) -> Result<(), BehaviorError> {
+        loop {
+            if self.state.is_terminal() {
+                return Ok(());
+            }
+
+            if self.current.status.is_terminal() {
+                let outcome = self.current.status;
+                self.queue_phase_exit(entity, commands)?;
+                self.current_states.clear();
+
+                match outcome {
+                    PhaseStatus::Success => {
+                        let next = self.current.index as usize + 1;
+                        if next >= self.phases.len() {
+                            self.state = PlanState::Success;
+                            return Ok(());
+                        }
+
+                        self.current.index = next as u32;
+                        self.current.started_tick = tick;
+                        self.current.status = PhaseStatus::Inactive;
+                        self.progress.reset();
+                        continue;
+                    }
+                    PhaseStatus::Cancelled => {
+                        self.state = PlanState::Cancelled;
+                        return Ok(());
+                    }
+                    PhaseStatus::Error => {
+                        self.state = PlanState::Error;
+                        return Ok(());
+                    }
+                    _ => {
+                        self.state = PlanState::Running;
+                        self.current.status = PhaseStatus::Running;
+                        return Ok(());
+                    }
+                }
+            }
+
+            if self.current.status.is_inactive() {
+                if self.current.index as usize >= self.phases.len() {
+                    self.state = PlanState::Success;
+                    self.current.status = PhaseStatus::Success;
+                    return Ok(());
+                }
+
+                self.queue_phase_enter(entity, commands, tick)?;
+                self.state = PlanState::Running;
+                self.current.status = PhaseStatus::Running;
+
+                if self.progress.running == 0 {
+                    self.current.status = self.phase_outcome_status().unwrap_or(PhaseStatus::Success);
+                    continue;
+                }
+
+                return Ok(());
+            }
+
+            if self.progress.running > 0 {
+                self.state = PlanState::Running;
+                self.current.status = PhaseStatus::Running;
+                return Ok(());
+            }
+
+            self.current.status = self.phase_outcome_status().unwrap_or(PhaseStatus::Running);
+        }
+    }
+
+    fn queue_phase_enter(
+        &mut self,
+        entity: Entity,
+        commands: &mut Commands<'_, '_>,
+        tick: u32,
+    ) -> Result<(), BehaviorError> {
+        let phase_index = self.current.index as usize;
+        let phase = self.phase(phase_index).copied().ok_or(BehaviorError::InvalidPhaseIndex {
+            index: phase_index,
+            len: self.phases.len(),
+        })?;
+
+        self.current.started_tick = tick;
+        self.progress = PhaseProgress::new(phase.len());
+        self.current_states.clear();
+        self.current_states
+            .extend(core::iter::repeat_n(BehaviorState::Start, phase.len()));
+
+        if !phase.is_empty() {
+            commands.queue(ApplyPhaseEnter {
+                entity,
+                plan: self.clone(),
+                phase_index,
+            });
+        }
+
         Ok(())
     }
 
-    pub fn compile(self, registry: &mut BehaviorRegistry) -> Result<Self, BehaviorError> {
-        let mut plan = self;
-        for entry in &mut plan.entries {
-            entry.resolve_lanes(registry)?;
+    fn queue_phase_exit(
+        &self,
+        entity: Entity,
+        commands: &mut Commands<'_, '_>,
+    ) -> Result<(), BehaviorError> {
+        let phase_index = self.current.index as usize;
+        if self.phase(phase_index).is_none() {
+            return Err(BehaviorError::InvalidPhaseIndex {
+                index: phase_index,
+                len: self.phases.len(),
+            });
         }
-        #[cfg(debug_assertions)]
-        {
-            for (phase_index, phase) in plan.phases.iter().enumerate() {
-                let entries = plan.entries.get(phase.start..phase.end()).ok_or(
-                    BehaviorError::InvalidPhaseIndex {
-                        phase_index,
-                        phases_len: plan.phases.len(),
-                    },
-                )?;
-                registry.validate_phase_entries(entries)?;
-            }
+
+        if !self.current_states.is_empty() {
+            commands.queue(ApplyPhaseExit {
+                entity,
+                plan: self.clone(),
+                phase_index,
+            });
         }
-        Ok(plan)
+
+        Ok(())
     }
 
-    pub fn serialize(&self) -> Result<SerializedPlan, BehaviorError> {
-        let mut phases = Vec::with_capacity(self.phases.len());
-        for (phase_index, phase) in self.phases.iter().enumerate() {
-            let entries = self
-                .entries
-                .get(phase.start..phase.end())
-                .ok_or(BehaviorError::InvalidPhaseIndex {
-                    phase_index,
-                    phases_len: self.phases.len(),
-                })?
-                .iter()
-                .map(|entry| entry.to_serialized())
-                .collect::<Result<Vec<_>, _>>()?;
-            phases.push(SerializedPhase { entries });
+    fn current_phase_behavior_slot(&self, type_id: core::any::TypeId) -> Option<usize> {
+        let phase = self.current_phase()?;
+        let start = phase.start as usize;
+        let end = phase.end as usize;
+
+        self.behaviors[start..end]
+            .iter()
+            .position(|entry| entry.type_id == type_id)
+            .map(|offset| offset)
+    }
+
+    fn phase_outcome_status(&self) -> Option<PhaseStatus> {
+        if self.progress.running > 0 {
+            return None;
         }
-        Ok(SerializedPlan { phases })
+
+        if self.progress.error > 0 {
+            Some(PhaseStatus::Error)
+        } else if self.progress.cancelled > 0 {
+            Some(PhaseStatus::Cancelled)
+        } else {
+            Some(PhaseStatus::Success)
+        }
     }
 }
 
-/// Authoring alias for the runtime plan type.
-pub type Plan = RuntimePlan;
-
-/// Authoring alias for the runtime phase type.
-pub type Phase = RuntimePhase;
-
-/// Builder for a phase.
-#[derive(Debug, Default)]
-pub struct PhaseBuilder {
-    phase: RuntimePhase,
-}
-
-impl PhaseBuilder {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn add<T>(&mut self, value: T) -> Result<&mut Self, BehaviorError>
-    where
-        T: Behavior,
-    {
-        self.phase.add(value)?;
-        Ok(self)
-    }
-
-    pub fn add_with_registry<T>(
-        &mut self,
-        registry: &BehaviorRegistry,
-        value: T,
-    ) -> Result<&mut Self, BehaviorError>
-    where
-        T: Behavior,
-    {
-        self.phase.add_with_registry(registry, value)?;
-        Ok(self)
-    }
-
-    pub fn build(self) -> RuntimePhase {
-        self.phase
-    }
-}
-
-/// Builder for a plan.
-#[derive(Debug, Default)]
 pub struct PlanBuilder {
-    plan: RuntimePlan,
+    phases: SmallVec<[Phase; 4]>,
+    behaviors: SmallVec<[BehaviorEntry; 16]>,
+    runtime: SmallVec<[BehaviorRuntimeInfo; 16]>,
+    data: Vec<u8>,
+    open_phase_start: Option<usize>,
+}
+
+impl Default for PlanBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PlanBuilder {
+    #[inline]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            phases: SmallVec::new(),
+            behaviors: SmallVec::new(),
+            runtime: SmallVec::new(),
+            data: Vec::new(),
+            open_phase_start: None,
+        }
     }
 
-    pub fn phase<F>(&mut self, build: F) -> Result<&mut Self, BehaviorError>
-    where
-        F: FnOnce(&mut PhaseBuilder) -> Result<(), BehaviorError>,
-    {
-        let mut builder = PhaseBuilder::new();
-        build(&mut builder)?;
-        self.plan.push_phase(builder.build());
+    #[inline]
+    pub fn with_phase_capacity(mut self, n: usize) -> Self {
+        self.phases.reserve(n);
+        self
+    }
+
+    #[inline]
+    pub fn with_behavior_capacity(mut self, n: usize) -> Self {
+        self.behaviors.reserve(n);
+        self.runtime.reserve(n);
+        self
+    }
+
+    #[inline]
+    pub fn with_data_capacity(mut self, n: usize) -> Self {
+        self.data.reserve(n);
+        self
+    }
+
+    pub fn begin_phase(&mut self) -> Result<&mut Self, BehaviorError> {
+        if self.open_phase_start.is_some() {
+            return Err(BehaviorError::PhaseAlreadyOpen);
+        }
+
+        self.open_phase_start = Some(self.behaviors.len());
         Ok(self)
     }
 
-    pub fn build(self) -> Result<RuntimePlan, BehaviorError> {
-        Ok(self.plan)
-    }
-}
-
-/// Serialized phase composed of serialized behavior snapshots.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SerializedPhase {
-    pub entries: Vec<SerializedBehavior>,
-}
-
-impl SerializedPhase {
-    pub fn compile(self, registry: &mut BehaviorRegistry) -> Result<RuntimePhase, BehaviorError> {
-        let mut phase = RuntimePhase::new();
-        for entry in self.entries {
-            phase.push_runtime(entry.compile(registry)?)?;
+    pub fn push_behavior<T>(&mut self, behavior: &T) -> Result<&mut Self, BehaviorError>
+    where
+        T: crate::Behavior,
+    {
+        if self.open_phase_start.is_none() {
+            return Err(BehaviorError::PhaseNotOpen);
         }
 
-        #[cfg(debug_assertions)]
-        registry.validate_phase_entries(&phase.entries)?;
-        Ok(phase)
-    }
-}
-
-/// Serialized plan composed of serialized phases.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SerializedPlan {
-    pub phases: Vec<SerializedPhase>,
-}
-
-impl SerializedPlan {
-    pub fn compile(self, registry: &mut BehaviorRegistry) -> Result<RuntimePlan, BehaviorError> {
-        let total_entries = self
-            .phases
+        let phase_start = self.open_phase_start.expect("phase is open");
+        let type_id = core::any::TypeId::of::<T>();
+        if self.behaviors[phase_start..]
             .iter()
-            .map(|phase| phase.entries.len())
-            .sum::<usize>();
-        let mut plan = RuntimePlan::new();
-        plan.entries.reserve(total_entries);
-        plan.phases.reserve(self.phases.len());
-        for phase in self.phases {
-            plan.push_phase(phase.compile(registry)?);
+            .any(|entry| entry.type_id == type_id)
+        {
+            return Err(BehaviorError::DuplicateBehaviorTypeInPhase {
+                type_name: core::any::type_name::<T>(),
+            });
         }
-        Ok(plan)
+
+        let align = T::ALIGN.max(1);
+        let len = behavior.encode_len();
+        let start = align_up(self.data.len(), align);
+        if start > self.data.len() {
+            self.data.resize(start, 0);
+        }
+
+        let end = start
+            .checked_add(len)
+            .ok_or(BehaviorError::PlanTooLarge { len: self.data.len() })?;
+        self.data.resize(end, 0);
+        behavior.encode(&mut self.data[start..end]);
+
+        let offset = u32::try_from(start).map_err(|_| BehaviorError::PlanTooLarge { len: start })?;
+        let len = u32::try_from(len).map_err(|_| BehaviorError::PlanTooLarge { len })?;
+
+        self.behaviors.push(BehaviorEntry {
+            type_id: core::any::TypeId::of::<T>(),
+            offset,
+            len,
+        });
+        self.runtime.push(behavior_runtime_info::<T>());
+        Ok(self)
+    }
+
+    pub fn end_phase(&mut self) -> Result<&mut Self, BehaviorError> {
+        let Some(start) = self.open_phase_start.take() else {
+            return Err(BehaviorError::PhaseNotOpen);
+        };
+
+        let end = self.behaviors.len();
+        let phase_len = end - start;
+        if phase_len > u16::MAX as usize {
+            return Err(BehaviorError::PhaseTooLarge { len: phase_len });
+        }
+        let start = u32::try_from(start).map_err(|_| BehaviorError::PlanTooLarge { len: start })?;
+        let end = u32::try_from(end).map_err(|_| BehaviorError::PlanTooLarge { len: end })?;
+        self.phases.push(Phase { start, end });
+        Ok(self)
+    }
+
+    pub fn build(mut self) -> Result<Plan, BehaviorError> {
+        if self.open_phase_start.is_some() {
+            self.end_phase()?;
+        }
+
+        Ok(Plan {
+            state: PlanState::Inactive,
+            current: PhaseState::default(),
+            progress: PhaseProgress::default(),
+            phases: self.phases,
+            behaviors: self.behaviors,
+            data: self.data,
+            runtime: self.runtime,
+            current_states: SmallVec::new(),
+        })
     }
 }
 
-/// Serialized queue-plan component state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SerializedBehaviorPlan {
-    pub plan: SerializedPlan,
-    pub phase_index: usize,
-    pub state: BehaviorPlanState,
-    pub active_phase: Option<ActivePhase>,
-}
-
-struct ApplyRuntimePhase {
+struct ApplyPhaseEnter {
     entity: Entity,
-    entries: SmallVec<[RuntimeBehavior; 4]>,
+    plan: Plan,
+    phase_index: usize,
 }
 
-impl Command for ApplyRuntimePhase {
+impl Command for ApplyPhaseEnter {
     fn apply(self, world: &mut World) {
-        let Ok(mut entity) = world.get_entity_mut(self.entity) else {
+        if world.get_entity_mut(self.entity).is_err() {
             panic!(
                 "failed to apply behavior phase during activation: entity {:?} no longer exists",
                 self.entity
             );
-        };
+        }
 
-        for entry in self.entries {
-            let id = entry.id;
-            let kind_name = entry.meta.kind_name;
-            let meta = entry.meta;
-            if let Err(error) = entity.reborrow_scope(|entity| (meta.apply_runtime)(entity, entry))
-            {
-                panic!(
-                    "failed to apply behavior {} ({}) during activation: {error}",
-                    kind_name, id
-                );
-            }
+        let phase = self.plan.phases.get(self.phase_index).copied().unwrap_or_else(|| {
+            panic!(
+                "failed to apply behavior phase during activation: invalid phase index {}",
+                self.phase_index
+            )
+        });
+
+        let start = phase.start as usize;
+        let end = phase.end as usize;
+
+        for index in start..end {
+            let entry = &self.plan.behaviors[index];
+            let runtime = &self.plan.runtime[index];
+            debug_assert_eq!(entry.type_id, runtime.type_id);
+            let bytes = &self.plan.data[entry.offset as usize..(entry.offset + entry.len) as usize];
+            (runtime.enter)(world, self.entity, bytes, BehaviorState::Start);
         }
     }
 }
 
-/// Runtime behavior-plan component.
-#[derive(Debug, Clone, Component)]
-pub struct BehaviorPlan {
-    pub plan: RuntimePlan,
-    pub phase_index: usize,
-    pub state: BehaviorPlanState,
-    pub active_phase: Option<ActivePhase>,
+struct ApplyPhaseExit {
+    entity: Entity,
+    plan: Plan,
+    phase_index: usize,
 }
 
-impl BehaviorPlan {
-    pub fn new(plan: RuntimePlan) -> Self {
-        Self {
-            plan,
-            phase_index: 0,
-            state: BehaviorPlanState::Idle,
-            active_phase: None,
-        }
-    }
-
-    pub fn reset_runtime(&mut self) {
-        self.phase_index = 0;
-        self.state = BehaviorPlanState::Idle;
-        self.active_phase = None;
-    }
-
-    pub fn to_serialized(&self) -> Result<SerializedBehaviorPlan, BehaviorError> {
-        Ok(SerializedBehaviorPlan {
-            plan: self.plan.serialize()?,
-            phase_index: self.phase_index,
-            state: self.state,
-            active_phase: self.active_phase.clone(),
-        })
-    }
-
-    pub fn from_serialized(
-        serialized: SerializedBehaviorPlan,
-        registry: &mut BehaviorRegistry,
-    ) -> Result<Self, BehaviorError> {
-        let plan = serialized.plan.compile(registry)?;
-        if serialized.phase_index > plan.phase_count() {
-            return Err(BehaviorError::InvalidPhaseIndex {
-                phase_index: serialized.phase_index,
-                phases_len: plan.phase_count(),
-            });
+impl Command for ApplyPhaseExit {
+    fn apply(self, world: &mut World) {
+        if world.get_entity_mut(self.entity).is_err() {
+            return;
         }
 
-        Ok(Self {
-            plan,
-            phase_index: serialized.phase_index,
-            state: serialized.state,
-            active_phase: serialized.active_phase,
-        })
-    }
-
-    pub fn snapshot_active_phase_from_entity(
-        &self,
-        entity: EntityRef<'_>,
-        registry: &BehaviorRegistry,
-    ) -> Result<Option<ActivePhase>, BehaviorError> {
-        let Some(active) = self.active_phase.as_ref() else {
-            return Ok(None);
+        let Some(phase) = self.plan.phases.get(self.phase_index).copied() else {
+            return;
         };
 
-        let Some(phase_entries) = self.plan.phase_entries(self.phase_index) else {
-            return Err(BehaviorError::InvalidPhaseIndex {
-                phase_index: self.phase_index,
-                phases_len: self.plan.phase_count(),
-            });
-        };
+        let start = phase.start as usize;
+        let end = phase.end as usize;
 
-        let mut rebuilt = ActivePhase {
-            entries: SmallVec::new(),
-            slot_lookup: SmallVec::new(),
-            remaining: 0,
-            saw_cancelled: false,
-            saw_error: false,
-        };
-        rebuilt.entries.reserve(phase_entries.len());
-
-        for entry in phase_entries {
-            let meta =
-                registry
-                    .meta(entry.id)
-                    .copied()
-                    .ok_or(BehaviorError::MissingRegistryEntry {
-                        id: entry.id,
-                        kind_name: "<behavior>",
-                    })?;
-
-            let status =
-                (meta.read_status)(entity).ok_or(BehaviorError::MissingBehaviorComponent {
-                    entity: entity.id(),
-                    id: entry.id,
-                    kind_name: meta.kind_name,
-                })?;
-
-            if status.is_active() {
-                rebuilt.remaining += 1;
-            }
-            match status {
-                BehaviorStatus::Cancelled => rebuilt.saw_cancelled = true,
-                BehaviorStatus::Error => rebuilt.saw_error = true,
-                _ => {}
-            }
-            rebuilt.entries.push(ActiveEntry {
-                id: entry.id,
-                lanes: entry.lanes,
-                status,
-            });
+        for index in start..end {
+            let entry = &self.plan.behaviors[index];
+            let runtime = &self.plan.runtime[index];
+            debug_assert_eq!(entry.type_id, runtime.type_id);
+            (runtime.exit)(world, self.entity);
         }
-
-        rebuilt.rebuild_slot_lookup();
-        debug_assert_eq!(rebuilt.entries.len(), active.entries.len());
-        Ok(Some(rebuilt))
-    }
-
-    pub fn rebuild_active_phase_from_entity(
-        &mut self,
-        entity: EntityRef<'_>,
-        registry: &BehaviorRegistry,
-    ) -> Result<(), BehaviorError> {
-        let Some(snapshot) = self.snapshot_active_phase_from_entity(entity, registry)? else {
-            return Ok(());
-        };
-
-        if let Some(active) = self.active_phase.as_mut() {
-            *active = snapshot;
-        }
-        self.state = BehaviorPlanState::Running;
-        Ok(())
-    }
-
-    pub fn apply_status_change(&mut self, id: BehaviorId, new_status: BehaviorStatus) -> bool {
-        debug_assert!(
-            !new_status.is_inactive(),
-            "behavior status updates must not report Inactive"
-        );
-
-        let Some(active_phase) = self.active_phase.as_mut() else {
-            return false;
-        };
-
-        let Some(slot) = active_phase.slot_index(id) else {
-            return false;
-        };
-
-        let entry = &mut active_phase.entries[slot];
-
-        let previous = entry.status;
-        if !previous.is_active() {
-            return true;
-        }
-
-        if previous != new_status {
-            entry.status = new_status;
-        }
-
-        if new_status.is_terminal() && !previous.is_terminal() {
-            active_phase.remaining = active_phase.remaining.saturating_sub(1);
-            match new_status {
-                BehaviorStatus::Cancelled => active_phase.saw_cancelled = true,
-                BehaviorStatus::Error => active_phase.saw_error = true,
-                _ => {}
-            }
-        }
-
-        true
-    }
-
-    pub fn drive_plan(
-        &mut self,
-        entity: Entity,
-        commands: &mut Commands<'_, '_>,
-        allow_idle_start: bool,
-    ) -> Result<(), BehaviorError> {
-        loop {
-            if self.state.is_terminal() && self.active_phase.is_none() {
-                return Ok(());
-            }
-
-            match self.active_phase.as_ref() {
-                Some(active) if active.remaining > 0 => {
-                    if self.state != BehaviorPlanState::Running {
-                        self.state = BehaviorPlanState::Running;
-                    }
-                    return Ok(());
-                }
-                Some(active) => {
-                    let outcome = active.outcome().unwrap_or(BehaviorPlanState::Running);
-                    self.active_phase = None;
-                    match outcome {
-                        BehaviorPlanState::Success => {
-                            self.phase_index += 1;
-                            if self.phase_index >= self.plan.phase_count() {
-                                self.state = BehaviorPlanState::Success;
-                                return Ok(());
-                            }
-                            self.state = BehaviorPlanState::Running;
-                        }
-                        BehaviorPlanState::Cancelled => {
-                            self.state = BehaviorPlanState::Cancelled;
-                            return Ok(());
-                        }
-                        BehaviorPlanState::Error => {
-                            self.state = BehaviorPlanState::Error;
-                            return Ok(());
-                        }
-                        _ => {
-                            self.state = BehaviorPlanState::Running;
-                            return Ok(());
-                        }
-                    }
-                }
-                None => {
-                    if self.phase_index >= self.plan.phase_count() {
-                        self.state = BehaviorPlanState::Success;
-                        return Ok(());
-                    }
-
-                    if self.state == BehaviorPlanState::Idle && !allow_idle_start {
-                        return Ok(());
-                    }
-
-                    self.activate_current_phase(entity, commands)?;
-                    self.state = BehaviorPlanState::Running;
-                }
-            }
-        }
-    }
-
-    fn activate_current_phase(
-        &mut self,
-        entity: Entity,
-        commands: &mut Commands<'_, '_>,
-    ) -> Result<(), BehaviorError> {
-        let phase_entries =
-            self.plan
-                .phase_entries(self.phase_index)
-                .ok_or(BehaviorError::InvalidPhaseIndex {
-                    phase_index: self.phase_index,
-                    phases_len: self.plan.phase_count(),
-                })?;
-
-        let active_phase = ActivePhase::from_runtime_entries(phase_entries);
-        let entries = phase_entries
-            .iter()
-            .cloned()
-            .collect::<SmallVec<[RuntimeBehavior; 4]>>();
-        commands.queue(ApplyRuntimePhase { entity, entries });
-
-        self.active_phase = Some(active_phase);
-        Ok(())
-    }
-}
-
-impl Default for BehaviorPlan {
-    fn default() -> Self {
-        Self::new(RuntimePlan::default())
     }
 }

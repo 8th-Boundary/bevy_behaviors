@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use bevy::math::EulerRot;
 use bevy::prelude::*;
 

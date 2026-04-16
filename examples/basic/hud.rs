@@ -17,16 +17,18 @@ pub(crate) struct HudText;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PlanSnapshot {
     phase_index: usize,
-    state: BehaviorPlanState,
+    state: PlanState,
+    phase_status: PhaseStatus,
     active: bool,
 }
 
 impl PlanSnapshot {
-    fn from_plan(plan: &BehaviorPlan) -> Self {
+    fn from_plan(plan: &Plan) -> Self {
         Self {
-            phase_index: plan.phase_index,
+            phase_index: plan.current.index as usize,
             state: plan.state,
-            active: plan.active_phase.is_some(),
+            phase_status: plan.current.status,
+            active: plan.current.status.is_active(),
         }
     }
 }
@@ -36,7 +38,7 @@ enum PlanEvent {
     PlanStarted,
     PhaseStarted(usize),
     PhaseEnded(usize),
-    PlanEnded(BehaviorPlanState),
+    PlanEnded(PlanState),
 }
 
 impl fmt::Display for PlanEvent {
@@ -45,7 +47,7 @@ impl fmt::Display for PlanEvent {
             PlanEvent::PlanStarted => f.write_str("Plan started"),
             PlanEvent::PhaseStarted(index) => write!(f, "Phase {index} started"),
             PlanEvent::PhaseEnded(index) => write!(f, "Phase {index} ended"),
-            PlanEvent::PlanEnded(state) => write!(f, "Plan ended ({state:?})"),
+            PlanEvent::PlanEnded(state) => write!(f, "Plan ended ({state})"),
         }
     }
 }
@@ -72,7 +74,7 @@ impl PlanTracker {
     fn observe(&mut self, time_secs: f64, current: PlanSnapshot) {
         match self.last_snapshot {
             None => {
-                if current.state != BehaviorPlanState::Idle {
+                if !current.state.is_inactive() {
                     self.push_event(time_secs, PlanEvent::PlanStarted);
                     if current.active {
                         self.push_event(
@@ -86,9 +88,7 @@ impl PlanTracker {
                 }
             }
             Some(previous) => {
-                if previous.state == BehaviorPlanState::Idle
-                    && current.state != BehaviorPlanState::Idle
-                {
+                if previous.state.is_inactive() && !current.state.is_inactive() {
                     self.push_event(time_secs, PlanEvent::PlanStarted);
                 }
 
@@ -148,7 +148,7 @@ pub(crate) fn setup_hud(mut commands: Commands) {
 
 pub(crate) fn track_plan_events(
     time: Res<Time>,
-    plan_query: Query<&BehaviorPlan, With<PrimaryDemoCube>>,
+    plan_query: Query<&Plan, With<PrimaryDemoCube>>,
     mut tracker: ResMut<PlanTracker>,
 ) {
     let Ok(plan) = plan_query.single() else {
@@ -159,7 +159,7 @@ pub(crate) fn track_plan_events(
 }
 
 pub(crate) fn update_hud(
-    plan_query: Query<&BehaviorPlan, With<PrimaryDemoCube>>,
+    plan_query: Query<&Plan, With<PrimaryDemoCube>>,
     cube_query: Query<
         (
             &Transform,
@@ -212,7 +212,7 @@ pub(crate) fn update_hud(
 }
 
 fn build_hud_text(
-    plan: &BehaviorPlan,
+    plan: &Plan,
     cube_count: usize,
     transform: &Transform,
     material_color: Color,
@@ -227,10 +227,18 @@ fn build_hud_text(
     lines.push("Behaviors demo".to_string());
     lines.push(format!(
         "Plan: {}   Phase: {}   Active entries: {}   Remaining: {}",
-        plan_state_label(plan.state),
+        plan.state,
         phase_label(plan),
-        active_entries(plan),
+        active_entries(translate, rotate, scale, tint),
         remaining_entries(plan)
+    ));
+    lines.push(format!(
+        "Phase progress: total={} running={} success={} cancelled={} error={}",
+        plan.progress.total,
+        plan.progress.running,
+        plan.progress.success,
+        plan.progress.cancelled,
+        plan.progress.error
     ));
     lines.push(format!("Instances: {}", cube_count));
     lines.push(String::new());
@@ -275,54 +283,48 @@ fn build_hud_text(
     lines.join("\n")
 }
 
-fn phase_label(plan: &BehaviorPlan) -> String {
-    let total_phases = plan.plan.phase_count();
+fn phase_label(plan: &Plan) -> String {
+    let total_phases = plan.phase_count();
 
-    if plan.state == BehaviorPlanState::Idle {
+    if plan.state.is_inactive() {
         "idle".to_string()
     } else if total_phases == 0 {
         "0/0".to_string()
-    } else if plan.phase_index >= total_phases {
+    } else if plan.current.index as usize >= total_phases {
         format!("{total_phases}/{total_phases} (done)")
     } else {
-        format!("{}/{}", plan.phase_index + 1, total_phases)
+        format!("{}/{}", plan.current.index + 1, total_phases)
     }
 }
 
-fn active_entries(plan: &BehaviorPlan) -> usize {
-    plan.active_phase.as_ref().map_or(0, |phase| {
-        phase
-            .entries
-            .iter()
-            .filter(|entry| entry.status.is_active())
-            .count()
-    })
+fn active_entries(
+    translate: Option<&Translate>,
+    rotate: Option<&Rotate>,
+    scale: Option<&Scale>,
+    tint: Option<&Tint>,
+) -> usize {
+    [
+        translate.is_some_and(|behavior| behavior.state().is_active()),
+        rotate.is_some_and(|behavior| behavior.state().is_active()),
+        scale.is_some_and(|behavior| behavior.state().is_active()),
+        tint.is_some_and(|behavior| behavior.state().is_active()),
+    ]
+    .into_iter()
+    .filter(|is_active| *is_active)
+    .count()
 }
 
-fn remaining_entries(plan: &BehaviorPlan) -> u32 {
-    plan.active_phase
-        .as_ref()
-        .map_or(0, |phase| phase.remaining)
+fn remaining_entries(plan: &Plan) -> u32 {
+    plan.progress.running as u32
 }
 
-fn plan_state_label(state: BehaviorPlanState) -> &'static str {
+fn hud_panel_color(state: PlanState) -> Color {
     match state {
-        BehaviorPlanState::Idle => "Idle",
-        BehaviorPlanState::Activating => "Activating",
-        BehaviorPlanState::Running => "Running",
-        BehaviorPlanState::Success => "Success",
-        BehaviorPlanState::Cancelled => "Cancelled",
-        BehaviorPlanState::Error => "Error",
-    }
-}
-
-fn hud_panel_color(state: BehaviorPlanState) -> Color {
-    match state {
-        BehaviorPlanState::Idle => Color::srgba(0.04, 0.05, 0.07, 0.80),
-        BehaviorPlanState::Activating => Color::srgba(0.18, 0.20, 0.24, 0.82),
-        BehaviorPlanState::Running => Color::srgba(0.10, 0.08, 0.02, 0.82),
-        BehaviorPlanState::Success => Color::srgba(0.04, 0.16, 0.08, 0.82),
-        BehaviorPlanState::Cancelled => Color::srgba(0.20, 0.09, 0.08, 0.82),
-        BehaviorPlanState::Error => Color::srgba(0.24, 0.06, 0.06, 0.82),
+        PlanState::Inactive => Color::srgba(0.04, 0.05, 0.07, 0.80),
+        PlanState::Start => Color::srgba(0.18, 0.20, 0.24, 0.82),
+        PlanState::Running => Color::srgba(0.10, 0.08, 0.02, 0.82),
+        PlanState::Success => Color::srgba(0.04, 0.16, 0.08, 0.82),
+        PlanState::Cancelled => Color::srgba(0.20, 0.09, 0.08, 0.82),
+        PlanState::Error => Color::srgba(0.24, 0.06, 0.06, 0.82),
     }
 }

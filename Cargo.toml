@@ -16,17 +16,16 @@ debug_checks = []
 [dependencies]
 bevy_app = "0.18.1"
 bevy_ecs = "0.18.1"
-bincode = "1"
-blake3 = "1"
-smallvec = { version = "1", features = ["serde"] }
-serde = { version = "1", features = ["derive", "rc"] }
+bevy_color = "0.18.1"
+bevy_math = "0.18.1"
+smallvec = "1"
 thiserror = "1"
 bevy_semantics = { path = "../bevy_semantics", optional = true }
 bevy_toggleables = { path = "../bevy_toggleables", optional = true }
 bevy_behaviors_derive = { path = "bevy_behaviors_derive", optional = true }
 
 [dev-dependencies]
-bevy = { version = "0.18.1", features = ["serialize", "bevy_dev_tools"] }
+bevy = { version = "0.18.1", features = ["serialize", "bevy_dev_tools", "free_camera"] }
 criterion = { version = "0.5", default-features = true }
 bytemuck = "1"
 

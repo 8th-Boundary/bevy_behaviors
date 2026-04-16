@@ -12,6 +12,7 @@ mod util;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, SystemSet)]
 enum PostSet {
+    Sync,
     Track,
     Hud,
 }
@@ -30,7 +31,8 @@ pub fn run() {
         .add_plugins(BehaviorsPlugin)
         .add_plugins(shared::inspector::BehaviorInspectorPlugin)
         .init_resource::<hud::PlanTracker>()
-        .configure_sets(PostUpdate, PostSet::Track.after(BehaviorsSet::Advance))
+        .configure_sets(PostUpdate, PostSet::Sync.after(BehaviorsSet::Advance))
+        .configure_sets(PostUpdate, PostSet::Track.after(PostSet::Sync))
         .configure_sets(PostUpdate, PostSet::Hud.after(PostSet::Track))
         .add_systems(Startup, (scene::setup_scene, hud::setup_hud).chain())
         .add_systems(
@@ -42,6 +44,7 @@ pub fn run() {
                 behaviors::tint_system,
             ),
         )
+        .add_systems(PostUpdate, behaviors::sync_tint_materials.in_set(PostSet::Sync))
         .add_systems(PostUpdate, hud::track_plan_events.in_set(PostSet::Track))
         .add_systems(PostUpdate, hud::update_hud.in_set(PostSet::Hud))
         .run();

@@ -30,7 +30,7 @@ impl Default for BenchStats {
 #[allow(dead_code)]
 pub(crate) fn report_bench(
     config: Res<BenchConfig>,
-    plans: Query<&BehaviorPlan, With<BenchEntity>>,
+    plans: Query<&Plan, With<BenchEntity>>,
     mut stats: ResMut<BenchStats>,
 ) {
     let now = Instant::now();
@@ -45,22 +45,16 @@ pub(crate) fn report_bench(
     let mut running_plans = 0usize;
 
     for plan in &plans {
-        if plan.active_phase.is_some() {
+        if plan.state.is_active() {
             active_plans += 1;
-            if let Some(active) = plan.active_phase.as_ref() {
-                active_entries += active
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.status.is_active())
-                    .count();
-                remaining_entries += u64::from(active.remaining);
-            }
         }
 
-        if matches!(
-            plan.state,
-            BehaviorPlanState::Running | BehaviorPlanState::Activating
-        ) {
+        if plan.current.status.is_active() {
+            active_entries += usize::from(plan.progress.running);
+            remaining_entries += u64::from(plan.progress.running);
+        }
+
+        if plan.state.is_active() {
             running_plans += 1;
         }
     }

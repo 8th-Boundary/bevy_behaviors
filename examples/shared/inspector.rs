@@ -1,6 +1,8 @@
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
 
+use crate::app::behaviors::{Rotate, Scale, Tint, Translate};
+
 #[derive(Component)]
 struct BehaviorInspectorPanel;
 
@@ -59,7 +61,7 @@ fn setup_behavior_inspector_ui(mut commands: Commands) {
 fn update_behavior_inspector_selection(
     input: Res<'_, ButtonInput<KeyCode>>,
     mut selection: ResMut<'_, BehaviorInspectorSelection>,
-    plans: Query<'_, '_, Entity, With<BehaviorPlan>>,
+    plans: Query<'_, '_, Entity, With<Plan>>,
 ) {
     let targets: Vec<Entity> = plans.iter().collect();
     if targets.is_empty() {
@@ -87,13 +89,26 @@ fn update_behavior_inspector_selection(
 }
 
 fn update_behavior_inspector(
-    registry: Res<'_, BehaviorRegistry>,
     selection: Res<'_, BehaviorInspectorSelection>,
-    plans: Query<'_, '_, (Entity, Option<&Name>, &BehaviorPlan)>,
+    plans: Query<
+        '_, 
+        '_, 
+        (
+            Entity,
+            Option<&Name>,
+            &Plan,
+            Option<&Translate>,
+            Option<&Rotate>,
+            Option<&Scale>,
+            Option<&Tint>,
+        ),
+    >,
     mut panel_query: Query<'_, '_, &mut BackgroundColor, With<BehaviorInspectorPanel>>,
     mut text_query: Query<'_, '_, &mut Text, With<BehaviorInspectorText>>,
 ) {
-    let Some((entity, name, plan)) = selected_plan(&selection, &plans) else {
+    let Some((entity, name, plan, translate, rotate, scale, tint)) =
+        selected_plan(&selection, &plans)
+    else {
         if let Ok(mut background) = panel_query.single_mut() {
             background.0 = Color::srgba(0.04, 0.05, 0.07, 0.82);
         }
@@ -115,23 +130,43 @@ fn update_behavior_inspector(
     }
 
     if let Ok(mut text) = text_query.single_mut() {
-        text.0 = build_inspector_text(entity, name, plan, &registry);
+        text.0 = build_inspector_text(entity, name, plan, translate, rotate, scale, tint);
     }
 }
 
 fn selected_plan<'w, 's>(
     selection: &BehaviorInspectorSelection,
-    plans: &'w Query<'w, 's, (Entity, Option<&Name>, &BehaviorPlan)>,
-) -> Option<(Entity, Option<&'w Name>, &'w BehaviorPlan)> {
+    plans: &'w Query<
+        'w,
+        's,
+        (
+            Entity,
+            Option<&Name>,
+            &Plan,
+            Option<&Translate>,
+            Option<&Rotate>,
+            Option<&Scale>,
+            Option<&Tint>,
+        ),
+    >,
+) -> Option<(
+    Entity,
+    Option<&'w Name>,
+    &'w Plan,
+    Option<&'w Translate>,
+    Option<&'w Rotate>,
+    Option<&'w Scale>,
+    Option<&'w Tint>,
+)> {
     let mut first = None;
 
-    for (entity, name, plan) in plans.iter() {
+    for (entity, name, plan, translate, rotate, scale, tint) in plans.iter() {
         if first.is_none() {
-            first = Some((entity, name, plan));
+            first = Some((entity, name, plan, translate, rotate, scale, tint));
         }
 
         if selection.selected == Some(entity) {
-            return Some((entity, name, plan));
+            return Some((entity, name, plan, translate, rotate, scale, tint));
         }
     }
 
@@ -141,8 +176,11 @@ fn selected_plan<'w, 's>(
 fn build_inspector_text(
     entity: Entity,
     name: Option<&Name>,
-    plan: &BehaviorPlan,
-    registry: &BehaviorRegistry,
+    plan: &Plan,
+    translate: Option<&Translate>,
+    rotate: Option<&Rotate>,
+    scale: Option<&Scale>,
+    tint: Option<&Tint>,
 ) -> String {
     let mut lines = Vec::with_capacity(32);
 
@@ -155,70 +193,65 @@ fn build_inspector_text(
         "Plan: {}  Phase: {}  Active: {}  Remaining: {}",
         plan.state,
         phase_label(plan),
-        plan.active_phase.is_some(),
+        plan.current.status.is_active(),
         remaining_entries(plan)
     ));
+    lines.push(format!(
+        "Progress: total={} running={} success={} cancelled={} error={}",
+        plan.progress.total,
+        plan.progress.running,
+        plan.progress.success,
+        plan.progress.cancelled,
+        plan.progress.error
+    ));
     lines.push(String::new());
-    lines.push("Current phase".to_string());
-
-    if let Some(active) = &plan.active_phase {
-        for (index, entry) in active.entries.iter().enumerate() {
-            let meta = registry.meta(entry.id).copied();
-            let kind_name = meta.map_or("<behavior>", |meta| meta.kind_name);
-            let lanes = registry.lanes_to_string(entry.lanes);
-            lines.push(format!(
-                "  [{index}] {:<18} lanes {:<28} {}",
-                kind_name,
-                if lanes.is_empty() { "(none)" } else { &lanes },
-                entry.status
-            ));
-        }
-    } else if let Some(phase) = plan.plan.phase_entries(plan.phase_index) {
-        for (index, entry) in phase.iter().enumerate() {
-            let meta = registry.meta(entry.id).copied();
-            let kind_name = meta.map_or("<behavior>", |meta| meta.kind_name);
-            let lanes = registry.lanes_to_string(entry.lanes);
-            lines.push(format!(
-                "  [{index}] {:<18} lanes {:<28} {}",
-                kind_name,
-                if lanes.is_empty() { "(none)" } else { &lanes },
-                entry.status()
-            ));
-        }
-    } else {
-        lines.push("  (no current phase)".to_string());
-    }
-
+    lines.push("Behaviors".to_string());
+    lines.push(format!(
+        "  Translate: {}",
+        translate.map_or_else(|| "inactive".to_string(), Translate::describe)
+    ));
+    lines.push(format!(
+        "  Rotate: {}",
+        rotate.map_or_else(|| "inactive".to_string(), Rotate::describe)
+    ));
+    lines.push(format!(
+        "  Scale: {}",
+        scale.map_or_else(|| "inactive".to_string(), Scale::describe)
+    ));
+    lines.push(format!(
+        "  Color: {}",
+        tint.map_or_else(|| "inactive".to_string(), Tint::describe)
+    ));
     lines.push(String::new());
     lines.push("Controls: ArrowLeft / ArrowRight".to_string());
     lines.join("\n")
 }
 
-fn phase_label(plan: &BehaviorPlan) -> String {
-    let total_phases = plan.plan.phase_count();
+fn phase_label(plan: &Plan) -> String {
+    let total_phases = plan.phase_count();
 
-    if total_phases == 0 {
+    if plan.state.is_inactive() {
+        "idle".to_string()
+    } else if total_phases == 0 {
         "0/0".to_string()
-    } else if plan.phase_index >= total_phases {
+    } else if plan.current.index as usize >= total_phases {
         format!("{total_phases}/{total_phases} (done)")
     } else {
-        format!("{}/{}", plan.phase_index + 1, total_phases)
+        format!("{}/{}", plan.current.index + 1, total_phases)
     }
 }
 
-fn remaining_entries(plan: &BehaviorPlan) -> u32 {
-    plan.active_phase
-        .as_ref()
-        .map_or(0, |phase| phase.remaining)
+fn remaining_entries(plan: &Plan) -> u32 {
+    plan.progress.running as u32
 }
 
-fn inspector_color(state: BehaviorPlanState) -> Color {
+fn inspector_color(state: PlanState) -> Color {
     match state {
-        BehaviorPlanState::Idle => Color::srgba(0.04, 0.05, 0.07, 0.82),
-        BehaviorPlanState::Activating => Color::srgba(0.18, 0.20, 0.24, 0.84),
-        BehaviorPlanState::Running => Color::srgba(0.09, 0.08, 0.02, 0.84),
-        BehaviorPlanState::Success => Color::srgba(0.04, 0.16, 0.08, 0.84),
-        BehaviorPlanState::Cancelled => Color::srgba(0.20, 0.09, 0.08, 0.84),
-        BehaviorPlanState::Error => Color::srgba(0.24, 0.06, 0.06, 0.84),
+        PlanState::Inactive => Color::srgba(0.04, 0.05, 0.07, 0.82),
+        PlanState::Start => Color::srgba(0.18, 0.20, 0.24, 0.84),
+        PlanState::Running => Color::srgba(0.09, 0.08, 0.02, 0.84),
+        PlanState::Success => Color::srgba(0.04, 0.16, 0.08, 0.84),
+        PlanState::Cancelled => Color::srgba(0.20, 0.09, 0.08, 0.84),
+        PlanState::Error => Color::srgba(0.24, 0.06, 0.06, 0.84),
     }
 }

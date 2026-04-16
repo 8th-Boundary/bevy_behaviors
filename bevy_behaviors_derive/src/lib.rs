@@ -1,4 +1,3 @@
-use blake3::Hasher;
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{
@@ -6,79 +5,16 @@ use syn::{
     FieldsNamed, LitStr, Result, Type, TypePath,
 };
 
-#[proc_macro_derive(Behavior, attributes(behavior))]
+#[proc_macro_derive(Behavior, attributes(behavior_state, behavior_policy))]
 pub fn derive_behavior(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    match expand_behavior(&input, BehaviorAttrSource::Derive) {
+    match expand_behavior(&input) {
         Ok(tokens) => tokens.into(),
         Err(err) => err.to_compile_error().into(),
     }
 }
 
-#[proc_macro_attribute]
-pub fn behavior_component(args: TokenStream, input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    let original = input.clone();
-    let args = parse_macro_input!(args as BehaviorArgs);
-    match expand_behavior(&input, BehaviorAttrSource::Attribute(args)) {
-        Ok(tokens) => quote!(#original #tokens).into(),
-        Err(err) => err.to_compile_error().into(),
-    }
-}
-
-enum BehaviorAttrSource {
-    Derive,
-    Attribute(BehaviorArgs),
-}
-
-#[derive(Default)]
-struct BehaviorArgs {
-    kind: Option<LitStr>,
-    lanes: Option<Expr>,
-}
-
-impl syn::parse::Parse for BehaviorArgs {
-    fn parse(input: syn::parse::ParseStream<'_>) -> Result<Self> {
-        let mut args = BehaviorArgs::default();
-
-        while !input.is_empty() {
-            let key: syn::Ident = input.parse()?;
-            input.parse::<syn::Token![=]>()?;
-
-            match key.to_string().as_str() {
-                "kind" => {
-                    if args.kind.is_some() {
-                        return Err(Error::new(key.span(), "duplicate `kind` argument"));
-                    }
-                    args.kind = Some(input.parse()?);
-                }
-                "lanes" => {
-                    if args.lanes.is_some() {
-                        return Err(Error::new(key.span(), "duplicate `lanes` argument"));
-                    }
-                    args.lanes = Some(input.parse()?);
-                }
-                other => {
-                    return Err(Error::new(
-                        key.span(),
-                        format!("unexpected behavior argument `{other}`"),
-                    ));
-                }
-            }
-
-            if input.peek(syn::Token![,]) {
-                input.parse::<syn::Token![,]>()?;
-            }
-        }
-
-        Ok(args)
-    }
-}
-
-fn expand_behavior(
-    input: &DeriveInput,
-    source: BehaviorAttrSource,
-) -> Result<proc_macro2::TokenStream> {
+fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
     let ident = &input.ident;
     let generics = &input.generics;
 
@@ -94,7 +30,7 @@ fn expand_behavior(
             Fields::Unit => {
                 return Err(Error::new(
                     ident.span(),
-                    "Behavior requires a named `BehaviorStatus` field",
+                    "Behavior requires a named `BehaviorState` field",
                 ));
             }
         },
@@ -113,33 +49,24 @@ fn expand_behavior(
     };
 
     let mut errors: Option<Error> = None;
-    let mut status_field: Option<usize> = None;
+    let mut state_field: Option<usize> = None;
 
     for (index, field) in fields.iter().enumerate() {
-        if has_behavior_status_attr(field)? && status_field.replace(index).is_some() {
+        if has_behavior_state_attr(field)? && state_field.replace(index).is_some() {
             combine_error(
                 &mut errors,
-                Error::new_spanned(field, "multiple #[behavior(status)] fields are not allowed"),
+                Error::new_spanned(field, "multiple #[behavior_state] fields are not allowed"),
             );
-        }
-
-        if field
-            .ident
-            .as_ref()
-            .is_some_and(|field_ident| field_ident == "status")
-            && is_behavior_status_type(&field.ty)
-        {
-            status_field = Some(index);
         }
     }
 
-    let status_index = if let Some(index) = status_field {
-        if !is_behavior_status_type(&fields[index].ty) {
+    let state_index = if let Some(index) = state_field {
+        if !is_behavior_state_type(&fields[index].ty) {
             combine_error(
                 &mut errors,
                 Error::new_spanned(
                     &fields[index],
-                    "the behavior status field must have type `BehaviorStatus`",
+                    "the behavior state field must have type `BehaviorState`",
                 ),
             );
         }
@@ -149,148 +76,194 @@ fn expand_behavior(
             &mut errors,
             Error::new(
                 ident.span(),
-                "expected a `BehaviorStatus` field named `status` or marked with #[behavior(status)]",
+                "expected a `BehaviorState` field marked with #[behavior_state]",
             ),
         );
         0
     };
 
-    let (kind_name, lanes) = match source {
-        BehaviorAttrSource::Derive => parse_struct_behavior_attrs(&input.attrs, ident)?,
-        BehaviorAttrSource::Attribute(args) => (args.kind, args.lanes),
-    };
-
-    let kind_name = kind_name.unwrap_or_else(|| LitStr::new(&ident.to_string(), ident.span()));
-    let kind_name_value = kind_name.value();
-    let kind_name_canonical = kind_name_value.trim();
-    if kind_name_canonical.is_empty() {
-        return Err(Error::new(
-            kind_name.span(),
-            "behavior kind name must not be empty",
-        ));
-    }
-    let kind_id = hash_canonical_name(kind_name_canonical);
-
-    let lane_names = match lanes {
-        Some(lanes) => lanes,
-        None => {
-            combine_error(
-                &mut errors,
-                Error::new(
-                    ident.span(),
-                    "missing `lanes = ...` lane names on #[behavior(...)]",
-                ),
-            );
-            syn::parse_quote!([])
-        }
-    };
+    let policy = parse_behavior_policy(&input.attrs, ident)?;
 
     if let Some(error) = errors {
         return Err(error);
     }
 
-    let status_field = &fields[status_index];
-    let status_ident = status_field
+    let state_field = &fields[state_index];
+    let state_ident = state_field
         .ident
         .as_ref()
         .expect("named struct fields always have identifiers");
 
+    let field_idents = fields
+        .iter()
+        .map(|field| field.ident.as_ref().expect("named struct fields always have identifiers"))
+        .collect::<Vec<_>>();
+    let field_types = fields.iter().map(|field| &field.ty).collect::<Vec<_>>();
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+
+    let align_expr = field_types.iter().fold(
+        quote!(1usize),
+        |acc, ty| {
+            quote!({
+                if #acc > <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN {
+                    #acc
+                } else {
+                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN
+                }
+            })
+        },
+    );
+
+    let encode_len_fields = field_idents.iter().zip(field_types.iter()).map(|(ident, ty)| {
+        quote! {
+            cursor = ::bevy_behaviors::align_up(
+                cursor,
+                <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
+            );
+            cursor += self.#ident.encode_len();
+        }
+    });
+
+    let encode_fields = field_idents.iter().zip(field_types.iter()).map(|(ident, ty)| {
+        quote! {
+            let aligned = ::bevy_behaviors::align_up(
+                cursor,
+                <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
+            );
+            out[cursor..aligned].fill(0);
+            cursor = aligned;
+            let len = self.#ident.encode_len();
+            self.#ident.encode(&mut out[cursor..cursor + len]);
+            cursor += len;
+        }
+    });
+
+    let decode_fields = field_idents.iter().zip(field_types.iter()).map(|(ident, ty)| {
+        quote! {
+            cursor = ::bevy_behaviors::align_up(
+                cursor,
+                <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
+            );
+            let #ident = <#ty as ::bevy_behaviors::BehaviorFieldCodec>::decode(bytes, &mut cursor);
+        }
+    });
+
+    let build_fields = field_idents.iter().map(|ident| quote!(#ident));
 
     Ok(quote! {
         impl #impl_generics ::bevy_behaviors::Behavior for #ident #ty_generics #where_clause {
-            const KIND_NAME: &'static str = #kind_name;
-            const KIND_ID: ::bevy_behaviors::BehaviorId =
-                ::bevy_behaviors::BehaviorId::from_raw(#kind_id);
-            const LANE_NAMES: &'static [&'static str] = &#lane_names;
+            const POLICY: ::bevy_behaviors::BehaviorPolicy = #policy;
+            const ALIGN: usize = #align_expr;
 
             #[inline]
-            fn status(&self) -> ::bevy_behaviors::BehaviorStatus {
-                self.#status_ident
+            fn encode_len(&self) -> usize {
+                let mut cursor = 0usize;
+                #(#encode_len_fields)*
+                cursor
             }
 
             #[inline]
-            fn set_status(&mut self, status: ::bevy_behaviors::BehaviorStatus) {
-                self.#status_ident = status;
+            fn encode(&self, out: &mut [u8]) {
+                let mut cursor = 0usize;
+                #(#encode_fields)*
+            }
+
+            #[inline]
+            fn decode(bytes: &[u8]) -> Self {
+                let mut cursor = 0usize;
+                #(#decode_fields)*
+                Self {
+                    #(#build_fields),*
+                }
+            }
+
+            #[inline]
+            fn state(&self) -> ::bevy_behaviors::BehaviorState {
+                self.#state_ident
+            }
+
+            #[inline]
+            fn set_state(&mut self, state: ::bevy_behaviors::BehaviorState) {
+                self.#state_ident = state;
             }
         }
     })
 }
 
-fn hash_canonical_name(name: &str) -> u64 {
-    let mut hasher = Hasher::new();
-    hasher.update(b"bevy_semantics.kind.v1:");
-    hasher.update(name.as_bytes());
-    let digest = hasher.finalize();
-    let bytes = digest.as_bytes();
-    let mut raw = [0u8; 8];
-    raw.copy_from_slice(&bytes[..8]);
-    u64::from_le_bytes(raw)
-}
+fn parse_behavior_policy(attrs: &[Attribute], ident: &syn::Ident) -> Result<proc_macro2::TokenStream> {
+    let mut policy: Option<LitStr> = None;
 
-fn parse_struct_behavior_attrs(
-    attrs: &[Attribute],
-    ident: &syn::Ident,
-) -> Result<(Option<LitStr>, Option<Expr>)> {
-    let mut kind: Option<LitStr> = None;
-    let mut lanes: Option<Expr> = None;
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("behavior_policy")) {
+        match &attr.meta {
+            syn::Meta::NameValue(name_value) => {
+                if policy.is_some() {
+                    return Err(Error::new_spanned(attr, "duplicate `behavior_policy` attribute"));
+                }
 
-    for attr in attrs.iter().filter(|attr| attr.path().is_ident("behavior")) {
-        attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("kind") {
-                if kind.is_some() {
-                    return Err(meta.error("duplicate `kind` argument"));
-                }
-                kind = Some(meta.value()?.parse()?);
-                Ok(())
-            } else if meta.path.is_ident("lanes") {
-                if lanes.is_some() {
-                    return Err(meta.error("duplicate `lanes` argument"));
-                }
-                lanes = Some(meta.value()?.parse()?);
-                Ok(())
-            } else {
-                Err(meta.error("expected `kind = \"...\"` or `lanes = ...`"))
+                let expr = &name_value.value;
+                let lit = match expr {
+                    Expr::Lit(expr_lit) => match &expr_lit.lit {
+                        syn::Lit::Str(value) => value.clone(),
+                        _ => {
+                            return Err(Error::new_spanned(
+                                expr,
+                                "expected `behavior_policy = \"state_based\"`",
+                            ));
+                        }
+                    },
+                    _ => {
+                        return Err(Error::new_spanned(
+                            expr,
+                            "expected `behavior_policy = \"state_based\"`",
+                        ));
+                    }
+                };
+                policy = Some(lit);
             }
-        })?;
+            _ => {
+                return Err(Error::new_spanned(
+                    attr,
+                    "expected `behavior_policy = \"state_based\"` or `behavior_policy = \"composition_based\"`",
+                ));
+            }
+        }
     }
 
-    if kind.is_none() {
-        kind = Some(LitStr::new(&ident.to_string(), ident.span()));
-    }
+    let policy = policy.unwrap_or_else(|| {
+        LitStr::new("state_based", ident.span())
+    });
 
-    Ok((kind, lanes))
+    let value = policy.value();
+    let token = match value.trim().to_ascii_lowercase().as_str() {
+        "state_based" | "state-based" | "statebased" => {
+            quote!(::bevy_behaviors::BehaviorPolicy::StateBased)
+        }
+        "composition_based" | "composition-based" | "compositionbased" => {
+            quote!(::bevy_behaviors::BehaviorPolicy::CompositionBased)
+        }
+        _ => {
+            return Err(Error::new(
+                policy.span(),
+                "behavior policy must be `state_based` or `composition_based`",
+            ));
+        }
+    };
+
+    Ok(token)
 }
 
-fn has_behavior_status_attr(field: &Field) -> Result<bool> {
+fn has_behavior_state_attr(field: &Field) -> Result<bool> {
     let mut found = false;
 
     for attr in &field.attrs {
-        if !attr.path().is_ident("behavior") {
+        if !attr.path().is_ident("behavior_state") {
             continue;
-        }
-
-        let mut has_status = false;
-        attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("status") {
-                has_status = true;
-                Ok(())
-            } else {
-                Err(meta.error("expected `status`"))
-            }
-        })?;
-
-        if !has_status {
-            return Err(Error::new_spanned(
-                attr,
-                "#[behavior(status)] is required for this helper attribute",
-            ));
         }
 
         if found {
             return Err(Error::new_spanned(
                 field,
-                "multiple #[behavior(status)] annotations are not allowed",
+                "multiple #[behavior_state] annotations are not allowed",
             ));
         }
         found = true;
@@ -299,10 +272,10 @@ fn has_behavior_status_attr(field: &Field) -> Result<bool> {
     Ok(found)
 }
 
-fn is_behavior_status_type(ty: &Type) -> bool {
+fn is_behavior_state_type(ty: &Type) -> bool {
     match ty {
         Type::Path(TypePath { qself: None, path }) => path.segments.last().is_some_and(|segment| {
-            segment.ident == "BehaviorStatus" && segment.arguments.is_empty()
+            segment.ident == "BehaviorState" && segment.arguments.is_empty()
         }),
         _ => false,
     }

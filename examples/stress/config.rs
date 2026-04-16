@@ -23,26 +23,40 @@ impl Default for BenchConfig {
 
 impl BenchConfig {
     pub(crate) fn from_env(command_hint: &str) -> Self {
-        match Self::parse(std::env::args().skip(1), command_hint) {
+        Self::from_env_with_default_entities(command_hint, Self::default().entities)
+    }
+
+    pub(crate) fn from_env_with_default_entities(
+        command_hint: &str,
+        default_entities: usize,
+    ) -> Self {
+        match Self::parse(std::env::args().skip(1), command_hint, default_entities) {
             Ok(config) => config,
             Err(error) => {
                 eprintln!("{error}");
                 eprintln!();
-                eprintln!("{}", Self::usage(command_hint));
+                eprintln!("{}", Self::usage(command_hint, default_entities));
                 std::process::exit(2);
             }
         }
     }
 
-    fn parse(args: impl IntoIterator<Item = String>, command_hint: &str) -> Result<Self, String> {
-        let mut config = Self::default();
+    fn parse(
+        args: impl IntoIterator<Item = String>,
+        command_hint: &str,
+        default_entities: usize,
+    ) -> Result<Self, String> {
+        let mut config = Self {
+            entities: default_entities,
+            ..Self::default()
+        };
         let mut args = args.into_iter().peekable();
 
         while let Some(arg) = args.next() {
             let (flag, value) = split_flag_value(&arg);
 
             match flag.as_str() {
-                "-h" | "--help" => return Err(Self::usage(command_hint)),
+                "-h" | "--help" => return Err(Self::usage(command_hint, default_entities)),
                 "-e" | "--entities" => {
                     config.entities = parse_arg_value(&mut args, value, "entities")?
                 }
@@ -87,9 +101,9 @@ impl BenchConfig {
         Ok(self)
     }
 
-    fn usage(command_hint: &str) -> String {
+    fn usage(command_hint: &str, default_entities: usize) -> String {
         format!(
-            "usage:\n  {command_hint} -- \\\n    --entities 1024 --phases 8 --min 1 --max 4 --offset 1\n\nflags:\n  --entities, -e          number of entities to spawn (must be > 0)\n  --phases, -p            number of phases in the looping plan (must be > 0)\n  --min, -m               minimum behaviors per phase (0..=4)\n  --max, -x               maximum behaviors per phase (0..=4)\n  --offset, -o            initial phase offset stride between entities"
+            "usage:\n  {command_hint} -- \\\n    --entities {default_entities} --phases 8 --min 1 --max 4 --offset 1\n\nflags:\n  --entities, -e          number of entities to spawn (must be > 0)\n  --phases, -p            number of phases in the looping plan (must be > 0)\n  --min, -m               minimum behaviors per phase (0..=4)\n  --max, -x               maximum behaviors per phase (0..=4)\n  --offset, -o            initial phase offset stride between entities"
         )
     }
 }

@@ -1,30 +1,40 @@
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
-use serde::{Deserialize, Serialize};
+use bevy_behaviors_derive::Behavior;
 use smallvec::SmallVec;
+use std::any::TypeId;
 
 use super::scene::{BenchColor, BenchEntity, BenchPosition, BenchRotation, BenchScale};
 
-const LANE_TRANSLATE: [&str; 1] = ["stress.translate"];
-const LANE_ROTATE: [&str; 1] = ["stress.rotate"];
-const LANE_SCALE: [&str; 1] = ["stress.scale"];
-const LANE_TINT: [&str; 1] = ["stress.tint"];
 const EPSILON: f32 = 0.0001;
-type StatusChanges = SmallVec<[BehaviorStatusChanged; 16]>;
+type Transitions = SmallVec<[BehaviorTransition; 16]>;
 
-fn flush_status_changes(commands: &mut Commands<'_, '_>, status_changes: &mut StatusChanges) {
-    if !status_changes.is_empty() {
-        commands.queue(BehaviorStatusBatch(std::mem::take(status_changes)));
+fn flush_transitions(commands: &mut Commands<'_, '_>, transitions: &mut Transitions) {
+    if !transitions.is_empty() {
+        commands.queue(BehaviorTransitionBatch(std::mem::take(transitions)));
     }
 }
 
-#[derive(Component, Clone, Debug, Serialize, Deserialize, Behavior)]
-#[behavior(lanes = LANE_TRANSLATE)]
+fn record_transition(
+    transitions: &mut Transitions,
+    entity: Entity,
+    type_id: TypeId,
+    from: BehaviorState,
+    to: BehaviorState,
+) {
+    if from != to {
+        transitions.push(BehaviorTransition::new(entity, type_id, from, to));
+    }
+}
+
+#[derive(Component, Clone, Debug, Behavior)]
+#[behavior_policy = "state_based"]
 pub(crate) struct Translate {
     start: Vec3,
     end: Vec3,
     speed: f32,
-    status: BehaviorStatus,
+    #[behavior_state]
+    state: BehaviorState,
 }
 
 impl Translate {
@@ -33,18 +43,19 @@ impl Translate {
             start,
             end,
             speed,
-            status: BehaviorStatus::Inactive,
+            state: BehaviorState::Inactive,
         }
     }
 }
 
-#[derive(Component, Clone, Debug, Serialize, Deserialize, Behavior)]
-#[behavior(lanes = LANE_ROTATE)]
+#[derive(Component, Clone, Debug, Behavior)]
+#[behavior_policy = "state_based"]
 pub(crate) struct Rotate {
     start: Quat,
     end: Quat,
     speed: f32,
-    status: BehaviorStatus,
+    #[behavior_state]
+    state: BehaviorState,
 }
 
 impl Rotate {
@@ -53,18 +64,19 @@ impl Rotate {
             start,
             end,
             speed,
-            status: BehaviorStatus::Inactive,
+            state: BehaviorState::Inactive,
         }
     }
 }
 
-#[derive(Component, Clone, Debug, Serialize, Deserialize, Behavior)]
-#[behavior(lanes = LANE_SCALE)]
+#[derive(Component, Clone, Debug, Behavior)]
+#[behavior_policy = "state_based"]
 pub(crate) struct Scale {
     start: Vec3,
     end: Vec3,
     speed: f32,
-    status: BehaviorStatus,
+    #[behavior_state]
+    state: BehaviorState,
 }
 
 impl Scale {
@@ -73,168 +85,153 @@ impl Scale {
             start,
             end,
             speed,
-            status: BehaviorStatus::Inactive,
+            state: BehaviorState::Inactive,
         }
     }
 }
 
-#[derive(Component, Clone, Debug, Serialize, Deserialize, Behavior)]
-#[behavior(lanes = LANE_TINT)]
+#[derive(Component, Clone, Debug, Behavior)]
+#[behavior_policy = "state_based"]
 pub(crate) struct Tint {
     start: Color,
+    pub(crate) current: Color,
     end: Color,
     speed: f32,
-    status: BehaviorStatus,
+    #[behavior_state]
+    state: BehaviorState,
 }
 
 impl Tint {
     pub(crate) fn new(start: Color, end: Color, speed: f32) -> Self {
         Self {
             start,
+            current: start,
             end,
             speed,
-            status: BehaviorStatus::Inactive,
+            state: BehaviorState::Inactive,
         }
     }
 }
 
 pub(crate) fn translate_system(
     mut commands: Commands,
-    mut status_changes: Local<'_, StatusChanges>,
+    mut transitions: Local<'_, Transitions>,
     mut query: Query<(Entity, &mut BenchPosition, &mut Translate), With<BenchEntity>>,
 ) {
-    let id = Translate::id();
-    status_changes.clear();
+    let type_id = TypeId::of::<Translate>();
+    transitions.clear();
 
     for (entity, mut position, mut translate) in &mut query {
-        if !translate.status.is_active() {
-            continue;
+        let previous = translate.state;
+        if previous == BehaviorState::Start {
+            translate.state = BehaviorState::Running;
         }
 
-        let previous = translate.status;
+        if !translate.state.is_active() {
+            continue;
+        }
 
         let step = translate.speed.max(0.0);
         let offset = translate.end - position.0;
         let distance = offset.length();
         if distance <= step || distance <= EPSILON {
             position.0 = translate.end;
-            translate.status = BehaviorStatus::Success;
+            translate.state = BehaviorState::Success;
         } else {
             position.0 += offset.normalize() * step;
         }
 
-        if translate.status != previous {
-            status_changes.push(BehaviorStatusChanged {
-                entity,
-                id,
-                new_status: translate.status,
-            });
-        }
-
-        if translate.status.is_terminal() {
-            translate.status = BehaviorStatus::Inactive;
-        }
+        record_transition(&mut transitions, entity, type_id, previous, translate.state);
     }
 
-    flush_status_changes(&mut commands, &mut status_changes);
+    flush_transitions(&mut commands, &mut transitions);
 }
 
 pub(crate) fn rotate_system(
     mut commands: Commands,
-    mut status_changes: Local<'_, StatusChanges>,
+    mut transitions: Local<'_, Transitions>,
     mut query: Query<(Entity, &mut BenchRotation, &mut Rotate), With<BenchEntity>>,
 ) {
-    let id = Rotate::id();
-    status_changes.clear();
+    let type_id = TypeId::of::<Rotate>();
+    transitions.clear();
 
     for (entity, mut rotation, mut rotate) in &mut query {
-        if !rotate.status.is_active() {
-            continue;
+        let previous = rotate.state;
+        if previous == BehaviorState::Start {
+            rotate.state = BehaviorState::Running;
         }
 
-        let previous = rotate.status;
+        if !rotate.state.is_active() {
+            continue;
+        }
 
         let step = rotate.speed.max(0.0).to_radians();
         let angle = rotation.0.angle_between(rotate.end);
         if angle <= step || angle <= EPSILON {
             rotation.0 = rotate.end;
-            rotate.status = BehaviorStatus::Success;
+            rotate.state = BehaviorState::Success;
         } else {
             let t = (step / angle).clamp(0.0, 1.0);
             rotation.0 = rotation.0.slerp(rotate.end, t);
         }
 
-        if rotate.status != previous {
-            status_changes.push(BehaviorStatusChanged {
-                entity,
-                id,
-                new_status: rotate.status,
-            });
-        }
-
-        if rotate.status.is_terminal() {
-            rotate.status = BehaviorStatus::Inactive;
-        }
+        record_transition(&mut transitions, entity, type_id, previous, rotate.state);
     }
 
-    flush_status_changes(&mut commands, &mut status_changes);
+    flush_transitions(&mut commands, &mut transitions);
 }
 
 pub(crate) fn scale_system(
     mut commands: Commands,
-    mut status_changes: Local<'_, StatusChanges>,
+    mut transitions: Local<'_, Transitions>,
     mut query: Query<(Entity, &mut BenchScale, &mut Scale), With<BenchEntity>>,
 ) {
-    let id = Scale::id();
-    status_changes.clear();
+    let type_id = TypeId::of::<Scale>();
+    transitions.clear();
 
     for (entity, mut scale_value, mut scale) in &mut query {
-        if !scale.status.is_active() {
-            continue;
+        let previous = scale.state;
+        if previous == BehaviorState::Start {
+            scale.state = BehaviorState::Running;
         }
 
-        let previous = scale.status;
+        if !scale.state.is_active() {
+            continue;
+        }
 
         let step = scale.speed.max(0.0);
         let offset = scale.end - scale_value.0;
         let distance = offset.length();
         if distance <= step || distance <= EPSILON {
             scale_value.0 = scale.end;
-            scale.status = BehaviorStatus::Success;
+            scale.state = BehaviorState::Success;
         } else {
             scale_value.0 += offset.normalize() * step;
         }
 
-        if scale.status != previous {
-            status_changes.push(BehaviorStatusChanged {
-                entity,
-                id,
-                new_status: scale.status,
-            });
-        }
-
-        if scale.status.is_terminal() {
-            scale.status = BehaviorStatus::Inactive;
-        }
+        record_transition(&mut transitions, entity, type_id, previous, scale.state);
     }
 
-    flush_status_changes(&mut commands, &mut status_changes);
+    flush_transitions(&mut commands, &mut transitions);
 }
 
 pub(crate) fn tint_system(
     mut commands: Commands,
-    mut status_changes: Local<'_, StatusChanges>,
+    mut transitions: Local<'_, Transitions>,
     mut query: Query<(Entity, &mut BenchColor, &mut Tint), With<BenchEntity>>,
 ) {
-    let id = Tint::id();
-    status_changes.clear();
+    let type_id = TypeId::of::<Tint>();
+    transitions.clear();
 
     for (entity, mut color, mut tint) in &mut query {
-        if !tint.status.is_active() {
-            continue;
+        let previous = tint.state;
+        if previous == BehaviorState::Start {
+            tint.state = BehaviorState::Running;
         }
 
-        let previous = tint.status;
+        if !tint.state.is_active() {
+            continue;
+        }
 
         let current = color.0.to_srgba();
         let target = tint.end.to_srgba();
@@ -253,24 +250,16 @@ pub(crate) fn tint_system(
             + (next_srgba.alpha - target.alpha).abs();
 
         color.0 = next;
+        tint.current = next;
 
         if error <= EPSILON {
             color.0 = tint.end;
-            tint.status = BehaviorStatus::Success;
+            tint.current = tint.end;
+            tint.state = BehaviorState::Success;
         }
 
-        if tint.status != previous {
-            status_changes.push(BehaviorStatusChanged {
-                entity,
-                id,
-                new_status: tint.status,
-            });
-        }
-
-        if tint.status.is_terminal() {
-            tint.status = BehaviorStatus::Inactive;
-        }
+        record_transition(&mut transitions, entity, type_id, previous, tint.state);
     }
 
-    flush_status_changes(&mut commands, &mut status_changes);
+    flush_transitions(&mut commands, &mut transitions);
 }
