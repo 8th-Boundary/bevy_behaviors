@@ -85,24 +85,28 @@ fn bench_loop_updates(c: &mut Criterion, config: &config::BenchConfig) {
         (config.entities as u64).saturating_mul(FRAMES_PER_SAMPLE as u64),
     ));
 
-    group.bench_function(BenchmarkId::new("steady_state", config_label(config)), |b| {
-        b.iter_batched(
-            || {
-                let mut app = build_app(config);
-                app.update();
-                app
-            },
-            |mut app| {
-                for _ in 0..FRAMES_PER_SAMPLE {
+    group.bench_function(
+        BenchmarkId::new("steady_state", config_label(config)),
+        |b| {
+            b.iter_batched(
+                || {
+                    let mut app = build_app(config);
                     app.update();
-                }
+                    app
+                },
+                |mut app| {
+                    for _ in 0..FRAMES_PER_SAMPLE {
+                        app.update();
+                    }
 
-                let loops_completed = app.world().resource::<stats::BenchStats>().loops_completed;
-                black_box(loops_completed);
-            },
-            BatchSize::LargeInput,
-        );
-    });
+                    let loops_completed =
+                        app.world().resource::<stats::BenchStats>().loops_completed;
+                    black_box(loops_completed);
+                },
+                BatchSize::LargeInput,
+            );
+        },
+    );
 
     group.finish();
 }
@@ -126,8 +130,8 @@ fn bench_scene_preparation(c: &mut Criterion, config: &config::BenchConfig) {
 
     group.bench_function(BenchmarkId::new("build_data", config_label(config)), |b| {
         b.iter(|| {
-            let setup = scene::prepare_bench_setup(config)
-                .expect("failed to prepare benchmark scene data");
+            let setup =
+                scene::prepare_bench_setup(config).expect("failed to prepare benchmark scene data");
             let _ = black_box(setup);
         });
     });
@@ -141,9 +145,7 @@ fn bench_spawn_application(c: &mut Criterion, config: &config::BenchConfig) {
 
     group.bench_function(BenchmarkId::new("spawn_batch", config_label(config)), |b| {
         b.iter_batched(
-            || {
-                scene::prepare_bench_setup(config).expect("failed to prepare benchmark scene data")
-            },
+            || scene::prepare_bench_setup(config).expect("failed to prepare benchmark scene data"),
             |setup| {
                 let mut world = World::default();
                 world.spawn_batch(setup.bundles);
@@ -160,23 +162,27 @@ fn bench_first_activation(c: &mut Criterion, config: &config::BenchConfig) {
     let mut group = c.benchmark_group("behaviors_first_activation");
     group.throughput(Throughput::Elements(config.entities as u64));
 
-    group.bench_function(BenchmarkId::new("activation_only", config_label(config)), |b| {
-        b.iter_batched(
-            || {
-                let setup = scene::prepare_bench_setup(config)
-                    .expect("failed to prepare benchmark scene data");
-                let mut app = build_activation_app(config);
-                app.world_mut().spawn_batch(setup.bundles);
-                app
-            },
-            |mut app| {
-                app.update();
-                let loops_completed = app.world().resource::<stats::BenchStats>().loops_completed;
-                black_box(loops_completed);
-            },
-            BatchSize::LargeInput,
-        );
-    });
+    group.bench_function(
+        BenchmarkId::new("activation_only", config_label(config)),
+        |b| {
+            b.iter_batched(
+                || {
+                    let setup = scene::prepare_bench_setup(config)
+                        .expect("failed to prepare benchmark scene data");
+                    let mut app = build_activation_app(config);
+                    app.world_mut().spawn_batch(setup.bundles);
+                    app
+                },
+                |mut app| {
+                    app.update();
+                    let loops_completed =
+                        app.world().resource::<stats::BenchStats>().loops_completed;
+                    black_box(loops_completed);
+                },
+                BatchSize::LargeInput,
+            );
+        },
+    );
 
     group.finish();
 }
@@ -198,7 +204,8 @@ fn bench_first_activation_preloaded(c: &mut Criterion, config: &config::BenchCon
                 },
                 |mut app| {
                     app.update();
-                    let loops_completed = app.world().resource::<stats::BenchStats>().loops_completed;
+                    let loops_completed =
+                        app.world().resource::<stats::BenchStats>().loops_completed;
                     black_box(loops_completed);
                 },
                 BatchSize::LargeInput,

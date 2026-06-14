@@ -12,7 +12,9 @@ type Transitions = SmallVec<[BehaviorTransition; 16]>;
 
 fn flush_transitions(commands: &mut Commands<'_, '_>, transitions: &mut Transitions) {
     if !transitions.is_empty() {
-        commands.queue(BehaviorTransitionBatch(std::mem::take(transitions)));
+        commands.queue(BehaviorTransitionBatch::from_iter(std::mem::take(
+            transitions,
+        )));
     }
 }
 
@@ -48,6 +50,7 @@ impl Translate {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn describe(&self) -> String {
         format!(
             "{:<8} {} -> {}  @ {:.2} u/s",
@@ -56,12 +59,6 @@ impl Translate {
             fmt_vec3(self.end),
             self.speed
         )
-    }
-}
-
-impl BehaviorDescribe for Translate {
-    fn describe(&self) -> String {
-        Self::describe(self)
     }
 }
 
@@ -85,6 +82,7 @@ impl Rotate {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn describe(&self) -> String {
         format!(
             "{:<8} {} -> {}  @ {:.2} deg/s",
@@ -93,12 +91,6 @@ impl Rotate {
             fmt_yaw_deg(self.end),
             self.speed
         )
-    }
-}
-
-impl BehaviorDescribe for Rotate {
-    fn describe(&self) -> String {
-        Self::describe(self)
     }
 }
 
@@ -122,6 +114,7 @@ impl Scale {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn describe(&self) -> String {
         format!(
             "{:<8} {} -> {}  @ {:.2} u/s",
@@ -130,12 +123,6 @@ impl Scale {
             fmt_vec3(self.end),
             self.speed
         )
-    }
-}
-
-impl BehaviorDescribe for Scale {
-    fn describe(&self) -> String {
-        Self::describe(self)
     }
 }
 
@@ -161,6 +148,7 @@ impl Tint {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn describe(&self) -> String {
         format!(
             "{:<8} {} -> {}  @ {:.2} blend/s",
@@ -169,12 +157,6 @@ impl Tint {
             fmt_color(self.end),
             self.speed
         )
-    }
-}
-
-impl BehaviorDescribe for Tint {
-    fn describe(&self) -> String {
-        Self::describe(self)
     }
 }
 
@@ -401,6 +383,7 @@ pub(crate) fn tint_system(
 }
 
 #[allow(dead_code)]
+#[allow(clippy::type_complexity)]
 pub(crate) fn update_all_behaviors(
     time: Res<Time>,
     mut commands: Commands,

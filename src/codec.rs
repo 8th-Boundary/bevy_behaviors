@@ -2,50 +2,121 @@ use bevy_color::Color;
 use bevy_ecs::entity::Entity;
 use bevy_math::{Quat, Vec2, Vec3, Vec4};
 
-use crate::state::{BehaviorPolicy, BehaviorState, PhaseCompletion, PhaseStatus, PlanState};
+use crate::error::BehaviorError;
+use crate::state::{BehaviorPolicy, BehaviorState, PhaseStatus, PlanState};
 
+/// Round `value` up to the next multiple of `align`.
+///
+/// An alignment of zero is treated as one. Arithmetic overflow saturates at
+/// `usize::MAX`; fallible callers should use APIs such as
+/// [`push_aligned_bytes`] that report overflow explicitly.
 #[inline]
 pub fn align_up(value: usize, align: usize) -> usize {
-    let align = align.max(1);
-    let remainder = value % align;
-    if remainder == 0 {
-        value
-    } else {
-        value + (align - remainder)
-    }
+    checked_align_up(value, align).unwrap_or(usize::MAX)
 }
 
+/// Return the padding required to align `value` to `align`.
 #[inline]
 pub fn padding_for(value: usize, align: usize) -> usize {
     align_up(value, align) - value
 }
 
+/// Append bytes at an aligned offset and return `(offset, length)`.
+///
+/// This returns an error if the resulting storage cannot be represented by the
+/// plan's 32-bit offsets.
 #[inline]
-pub fn push_aligned_bytes(data: &mut Vec<u8>, bytes: &[u8], align: usize) -> (u32, u32) {
-    let offset = align_up(data.len(), align);
+pub fn push_aligned_bytes(
+    data: &mut Vec<u8>,
+    bytes: &[u8],
+    align: usize,
+) -> Result<(u32, u32), BehaviorError> {
+    let offset = checked_align_up(data.len(), align).ok_or(BehaviorError::ArithmeticOverflow {
+        operation: "aligning behavior bytes",
+    })?;
+    let end = offset
+        .checked_add(bytes.len())
+        .ok_or(BehaviorError::ArithmeticOverflow {
+            operation: "appending behavior bytes",
+        })?;
+    let offset_u32 =
+        u32::try_from(offset).map_err(|_| BehaviorError::PlanTooLarge { len: offset })?;
+    let len_u32 =
+        u32::try_from(bytes.len()).map_err(|_| BehaviorError::PlanTooLarge { len: bytes.len() })?;
+    u32::try_from(end).map_err(|_| BehaviorError::PlanTooLarge { len: end })?;
+
     if offset > data.len() {
         data.resize(offset, 0);
     }
-
-    let start = data.len();
+    data.reserve(end - data.len());
     data.extend_from_slice(bytes);
-    (
-        u32::try_from(start).expect("aligned byte offset exceeds u32::MAX"),
-        u32::try_from(bytes.len()).expect("byte length exceeds u32::MAX"),
-    )
+    Ok((offset_u32, len_u32))
 }
 
+/// Binary codec used by the derive macro for behavior fields.
 pub trait BehaviorFieldCodec: Sized {
+    /// Required alignment of this field in a behavior payload.
     const ALIGN: usize;
 
+    /// Number of bytes required to encode this value.
     fn encode_len(&self) -> usize;
-    fn encode(&self, out: &mut [u8]);
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self;
 
+    /// Encode this value into `out`.
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError>;
+
+    /// Decode this value from `bytes`, advancing `cursor`.
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError>;
+
+    /// Return [`BehaviorFieldCodec::ALIGN`].
     #[inline]
     fn align() -> usize {
         Self::ALIGN
     }
+}
+
+#[inline]
+pub(crate) fn checked_align_up(value: usize, align: usize) -> Option<usize> {
+    let align = align.max(1);
+    let remainder = value % align;
+    if remainder == 0 {
+        Some(value)
+    } else {
+        value.checked_add(align - remainder)
+    }
+}
+
+#[inline]
+fn require_len(
+    available: usize,
+    needed: usize,
+    operation: &'static str,
+) -> Result<(), BehaviorError> {
+    if available < needed {
+        Err(BehaviorError::CodecBufferTooSmall {
+            operation,
+            needed,
+            available,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+#[inline]
+fn read_array<const N: usize>(
+    bytes: &[u8],
+    cursor: &mut usize,
+    operation: &'static str,
+) -> Result<[u8; N], BehaviorError> {
+    let available = bytes.len().saturating_sub(*cursor);
+    require_len(available, N, operation)?;
+    let end = cursor
+        .checked_add(N)
+        .ok_or(BehaviorError::ArithmeticOverflow { operation })?;
+    let mut raw = [0u8; N];
+    raw.copy_from_slice(&bytes[*cursor..end]);
+    *cursor = end;
+    Ok(raw)
 }
 
 macro_rules! impl_int_codec {
@@ -60,18 +131,19 @@ macro_rules! impl_int_codec {
                 }
 
                 #[inline]
-                fn encode(&self, out: &mut [u8]) {
+                fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+                    require_len(out.len(), core::mem::size_of::<$ty>(), "encoding an integer")?;
                     out[..core::mem::size_of::<$ty>()].copy_from_slice(&self.to_le_bytes());
+                    Ok(())
                 }
 
                 #[inline]
-                fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-                    let size = core::mem::size_of::<$ty>();
-                    let end = *cursor + size;
-                    let mut raw = [0u8; core::mem::size_of::<$ty>()];
-                    raw.copy_from_slice(&bytes[*cursor..end]);
-                    *cursor = end;
-                    <$ty>::from_le_bytes(raw)
+                fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+                    Ok(<$ty>::from_le_bytes(read_array(
+                        bytes,
+                        cursor,
+                        "decoding an integer",
+                    )?))
                 }
             }
         )*
@@ -90,18 +162,19 @@ macro_rules! impl_float_codec {
                 }
 
                 #[inline]
-                fn encode(&self, out: &mut [u8]) {
+                fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+                    require_len(out.len(), core::mem::size_of::<$ty>(), "encoding a float")?;
                     out[..core::mem::size_of::<$ty>()].copy_from_slice(&self.to_le_bytes());
+                    Ok(())
                 }
 
                 #[inline]
-                fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-                    let size = core::mem::size_of::<$ty>();
-                    let end = *cursor + size;
-                    let mut raw = [0u8; core::mem::size_of::<$ty>()];
-                    raw.copy_from_slice(&bytes[*cursor..end]);
-                    *cursor = end;
-                    <$ty>::from_le_bytes(raw)
+                fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+                    Ok(<$ty>::from_le_bytes(read_array(
+                        bytes,
+                        cursor,
+                        "decoding a float",
+                    )?))
                 }
             }
         )*
@@ -117,15 +190,23 @@ impl BehaviorFieldCodec for bool {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 1, "encoding a bool")?;
         out[0] = u8::from(*self);
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let value = bytes[*cursor] != 0;
-        *cursor += 1;
-        value
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let value = read_array::<1>(bytes, cursor, "decoding a bool")?[0];
+        match value {
+            0 => Ok(false),
+            1 => Ok(true),
+            value => Err(BehaviorError::InvalidCodecValue {
+                type_name: "bool",
+                value: u64::from(value),
+            }),
+        }
     }
 }
 
@@ -141,18 +222,19 @@ impl BehaviorFieldCodec for usize {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), core::mem::size_of::<usize>(), "encoding usize")?;
         out[..core::mem::size_of::<usize>()].copy_from_slice(&self.to_le_bytes());
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let size = core::mem::size_of::<usize>();
-        let end = *cursor + size;
-        let mut raw = [0u8; core::mem::size_of::<usize>()];
-        raw.copy_from_slice(&bytes[*cursor..end]);
-        *cursor = end;
-        usize::from_le_bytes(raw)
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        Ok(usize::from_le_bytes(read_array(
+            bytes,
+            cursor,
+            "decoding usize",
+        )?))
     }
 }
 
@@ -165,18 +247,19 @@ impl BehaviorFieldCodec for isize {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), core::mem::size_of::<isize>(), "encoding isize")?;
         out[..core::mem::size_of::<isize>()].copy_from_slice(&self.to_le_bytes());
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let size = core::mem::size_of::<isize>();
-        let end = *cursor + size;
-        let mut raw = [0u8; core::mem::size_of::<isize>()];
-        raw.copy_from_slice(&bytes[*cursor..end]);
-        *cursor = end;
-        isize::from_le_bytes(raw)
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        Ok(isize::from_le_bytes(read_array(
+            bytes,
+            cursor,
+            "decoding isize",
+        )?))
     }
 }
 
@@ -189,17 +272,19 @@ impl BehaviorFieldCodec for Entity {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 8, "encoding an entity")?;
         out[..8].copy_from_slice(&self.to_bits().to_le_bytes());
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let end = *cursor + 8;
-        let mut raw = [0u8; 8];
-        raw.copy_from_slice(&bytes[*cursor..end]);
-        *cursor = end;
-        Entity::from_bits(u64::from_le_bytes(raw))
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        Ok(Entity::from_bits(u64::from_le_bytes(read_array(
+            bytes,
+            cursor,
+            "decoding an entity",
+        )?)))
     }
 }
 
@@ -212,19 +297,21 @@ impl BehaviorFieldCodec for Vec2 {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 8, "encoding Vec2")?;
         let array = self.to_array();
         out[..4].copy_from_slice(&array[0].to_le_bytes());
         out[4..8].copy_from_slice(&array[1].to_le_bytes());
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let mut raw = [[0u8; 4]; 2];
-        raw[0].copy_from_slice(&bytes[*cursor..*cursor + 4]);
-        raw[1].copy_from_slice(&bytes[*cursor + 4..*cursor + 8]);
-        *cursor += 8;
-        Vec2::from_array([f32::from_le_bytes(raw[0]), f32::from_le_bytes(raw[1])])
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let raw = read_array::<8>(bytes, cursor, "decoding Vec2")?;
+        Ok(Vec2::from_array([
+            f32::from_le_bytes(raw[0..4].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[4..8].try_into().expect("slice length is fixed")),
+        ]))
     }
 }
 
@@ -237,25 +324,23 @@ impl BehaviorFieldCodec for Vec3 {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 12, "encoding Vec3")?;
         let array = self.to_array();
         out[..4].copy_from_slice(&array[0].to_le_bytes());
         out[4..8].copy_from_slice(&array[1].to_le_bytes());
         out[8..12].copy_from_slice(&array[2].to_le_bytes());
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let mut raw = [[0u8; 4]; 3];
-        raw[0].copy_from_slice(&bytes[*cursor..*cursor + 4]);
-        raw[1].copy_from_slice(&bytes[*cursor + 4..*cursor + 8]);
-        raw[2].copy_from_slice(&bytes[*cursor + 8..*cursor + 12]);
-        *cursor += 12;
-        Vec3::from_array([
-            f32::from_le_bytes(raw[0]),
-            f32::from_le_bytes(raw[1]),
-            f32::from_le_bytes(raw[2]),
-        ])
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let raw = read_array::<12>(bytes, cursor, "decoding Vec3")?;
+        Ok(Vec3::from_array([
+            f32::from_le_bytes(raw[0..4].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[4..8].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[8..12].try_into().expect("slice length is fixed")),
+        ]))
     }
 }
 
@@ -268,28 +353,25 @@ impl BehaviorFieldCodec for Vec4 {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 16, "encoding Vec4")?;
         let array = self.to_array();
         out[..4].copy_from_slice(&array[0].to_le_bytes());
         out[4..8].copy_from_slice(&array[1].to_le_bytes());
         out[8..12].copy_from_slice(&array[2].to_le_bytes());
         out[12..16].copy_from_slice(&array[3].to_le_bytes());
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let mut raw = [[0u8; 4]; 4];
-        raw[0].copy_from_slice(&bytes[*cursor..*cursor + 4]);
-        raw[1].copy_from_slice(&bytes[*cursor + 4..*cursor + 8]);
-        raw[2].copy_from_slice(&bytes[*cursor + 8..*cursor + 12]);
-        raw[3].copy_from_slice(&bytes[*cursor + 12..*cursor + 16]);
-        *cursor += 16;
-        Vec4::from_array([
-            f32::from_le_bytes(raw[0]),
-            f32::from_le_bytes(raw[1]),
-            f32::from_le_bytes(raw[2]),
-            f32::from_le_bytes(raw[3]),
-        ])
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let raw = read_array::<16>(bytes, cursor, "decoding Vec4")?;
+        Ok(Vec4::from_array([
+            f32::from_le_bytes(raw[0..4].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[4..8].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[8..12].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[12..16].try_into().expect("slice length is fixed")),
+        ]))
     }
 }
 
@@ -302,28 +384,25 @@ impl BehaviorFieldCodec for Quat {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 16, "encoding Quat")?;
         let array = self.to_array();
         out[..4].copy_from_slice(&array[0].to_le_bytes());
         out[4..8].copy_from_slice(&array[1].to_le_bytes());
         out[8..12].copy_from_slice(&array[2].to_le_bytes());
         out[12..16].copy_from_slice(&array[3].to_le_bytes());
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let mut raw = [[0u8; 4]; 4];
-        raw[0].copy_from_slice(&bytes[*cursor..*cursor + 4]);
-        raw[1].copy_from_slice(&bytes[*cursor + 4..*cursor + 8]);
-        raw[2].copy_from_slice(&bytes[*cursor + 8..*cursor + 12]);
-        raw[3].copy_from_slice(&bytes[*cursor + 12..*cursor + 16]);
-        *cursor += 16;
-        Quat::from_array([
-            f32::from_le_bytes(raw[0]),
-            f32::from_le_bytes(raw[1]),
-            f32::from_le_bytes(raw[2]),
-            f32::from_le_bytes(raw[3]),
-        ])
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let raw = read_array::<16>(bytes, cursor, "decoding Quat")?;
+        Ok(Quat::from_array([
+            f32::from_le_bytes(raw[0..4].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[4..8].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[8..12].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[12..16].try_into().expect("slice length is fixed")),
+        ]))
     }
 }
 
@@ -336,32 +415,25 @@ impl BehaviorFieldCodec for Color {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 16, "encoding Color")?;
         let linear = self.to_linear();
         out[..4].copy_from_slice(&linear.red.to_le_bytes());
         out[4..8].copy_from_slice(&linear.green.to_le_bytes());
         out[8..12].copy_from_slice(&linear.blue.to_le_bytes());
         out[12..16].copy_from_slice(&linear.alpha.to_le_bytes());
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let mut r = [0u8; 4];
-        let mut g = [0u8; 4];
-        let mut b = [0u8; 4];
-        let mut a = [0u8; 4];
-        let start = *cursor;
-        r.copy_from_slice(&bytes[start..start + 4]);
-        g.copy_from_slice(&bytes[start + 4..start + 8]);
-        b.copy_from_slice(&bytes[start + 8..start + 12]);
-        a.copy_from_slice(&bytes[start + 12..start + 16]);
-        *cursor += 16;
-        Color::linear_rgba(
-            f32::from_le_bytes(r),
-            f32::from_le_bytes(g),
-            f32::from_le_bytes(b),
-            f32::from_le_bytes(a),
-        )
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let raw = read_array::<16>(bytes, cursor, "decoding Color")?;
+        Ok(Color::linear_rgba(
+            f32::from_le_bytes(raw[0..4].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[4..8].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[8..12].try_into().expect("slice length is fixed")),
+            f32::from_le_bytes(raw[12..16].try_into().expect("slice length is fixed")),
+        ))
     }
 }
 
@@ -374,22 +446,26 @@ impl BehaviorFieldCodec for BehaviorState {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 1, "encoding BehaviorState")?;
         out[0] = *self as u8;
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let value = bytes[*cursor];
-        *cursor += 1;
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let value = read_array::<1>(bytes, cursor, "decoding BehaviorState")?[0];
         match value {
-            0 => Self::Inactive,
-            1 => Self::Start,
-            2 => Self::Running,
-            3 => Self::Success,
-            4 => Self::Cancelled,
-            5 => Self::Error,
-            _ => panic!("invalid BehaviorState discriminant {value}"),
+            0 => Ok(Self::Inactive),
+            1 => Ok(Self::Start),
+            2 => Ok(Self::Running),
+            3 => Ok(Self::Success),
+            4 => Ok(Self::Cancelled),
+            5 => Ok(Self::Error),
+            value => Err(BehaviorError::InvalidCodecValue {
+                type_name: "BehaviorState",
+                value: u64::from(value),
+            }),
         }
     }
 }
@@ -403,22 +479,26 @@ impl BehaviorFieldCodec for PhaseStatus {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 1, "encoding PhaseStatus")?;
         out[0] = *self as u8;
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let value = bytes[*cursor];
-        *cursor += 1;
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let value = read_array::<1>(bytes, cursor, "decoding PhaseStatus")?[0];
         match value {
-            0 => Self::Inactive,
-            1 => Self::Start,
-            2 => Self::Running,
-            3 => Self::Success,
-            4 => Self::Cancelled,
-            5 => Self::Error,
-            _ => panic!("invalid PhaseStatus discriminant {value}"),
+            0 => Ok(Self::Inactive),
+            1 => Ok(Self::Start),
+            2 => Ok(Self::Running),
+            3 => Ok(Self::Success),
+            4 => Ok(Self::Cancelled),
+            5 => Ok(Self::Error),
+            value => Err(BehaviorError::InvalidCodecValue {
+                type_name: "PhaseStatus",
+                value: u64::from(value),
+            }),
         }
     }
 }
@@ -432,49 +512,26 @@ impl BehaviorFieldCodec for PlanState {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 1, "encoding PlanState")?;
         out[0] = *self as u8;
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let value = bytes[*cursor];
-        *cursor += 1;
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let value = read_array::<1>(bytes, cursor, "decoding PlanState")?[0];
         match value {
-            0 => Self::Inactive,
-            1 => Self::Start,
-            2 => Self::Running,
-            3 => Self::Success,
-            4 => Self::Cancelled,
-            5 => Self::Error,
-            _ => panic!("invalid PlanState discriminant {value}"),
-        }
-    }
-}
-
-impl BehaviorFieldCodec for PhaseCompletion {
-    const ALIGN: usize = 1;
-
-    #[inline]
-    fn encode_len(&self) -> usize {
-        1
-    }
-
-    #[inline]
-    fn encode(&self, out: &mut [u8]) {
-        out[0] = *self as u8;
-    }
-
-    #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let value = bytes[*cursor];
-        *cursor += 1;
-        match value {
-            0 => Self::AllSuccess,
-            1 => Self::AnySuccess,
-            2 => Self::AllTerminal,
-            3 => Self::Manual,
-            _ => panic!("invalid PhaseCompletion discriminant {value}"),
+            0 => Ok(Self::Inactive),
+            1 => Ok(Self::Start),
+            2 => Ok(Self::Running),
+            3 => Ok(Self::Success),
+            4 => Ok(Self::Cancelled),
+            5 => Ok(Self::Error),
+            value => Err(BehaviorError::InvalidCodecValue {
+                type_name: "PlanState",
+                value: u64::from(value),
+            }),
         }
     }
 }
@@ -488,18 +545,22 @@ impl BehaviorFieldCodec for BehaviorPolicy {
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), 1, "encoding BehaviorPolicy")?;
         out[0] = *self as u8;
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let value = bytes[*cursor];
-        *cursor += 1;
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let value = read_array::<1>(bytes, cursor, "decoding BehaviorPolicy")?[0];
         match value {
-            0 => Self::StateBased,
-            1 => Self::CompositionBased,
-            _ => panic!("invalid BehaviorPolicy discriminant {value}"),
+            0 => Ok(Self::StateBased),
+            1 => Ok(Self::CompositionBased),
+            value => Err(BehaviorError::InvalidCodecValue {
+                type_name: "BehaviorPolicy",
+                value: u64::from(value),
+            }),
         }
     }
 }
@@ -516,13 +577,14 @@ where
             None => 1,
             Some(value) => {
                 let payload_offset = align_up(1, T::ALIGN);
-                payload_offset + value.encode_len()
+                payload_offset.saturating_add(value.encode_len())
             }
         }
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), self.encode_len(), "encoding Option")?;
         match self {
             None => {
                 out[0] = 0;
@@ -532,22 +594,29 @@ where
                 let payload_offset = align_up(1, T::ALIGN);
                 out[1..payload_offset].fill(0);
                 let len = value.encode_len();
-                value.encode(&mut out[payload_offset..payload_offset + len]);
+                value.encode(&mut out[payload_offset..payload_offset + len])?;
             }
         }
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let tag = bytes[*cursor];
-        *cursor += 1;
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let tag = read_array::<1>(bytes, cursor, "decoding Option")?[0];
         match tag {
-            0 => None,
+            0 => Ok(None),
             1 => {
-                *cursor = align_up(*cursor, T::ALIGN);
-                Some(T::decode(bytes, cursor))
+                *cursor = checked_align_up(*cursor, T::ALIGN).ok_or(
+                    BehaviorError::ArithmeticOverflow {
+                        operation: "aligning an optional behavior field",
+                    },
+                )?;
+                Ok(Some(T::decode(bytes, cursor)?))
             }
-            other => panic!("invalid Option tag {other}"),
+            value => Err(BehaviorError::InvalidCodecValue {
+                type_name: "Option",
+                value: u64::from(value),
+            }),
         }
     }
 }
@@ -563,30 +632,41 @@ where
         let mut cursor = 0usize;
         for value in self {
             cursor = align_up(cursor, T::ALIGN);
-            cursor += value.encode_len();
+            cursor = cursor.saturating_add(value.encode_len());
         }
         cursor
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), self.encode_len(), "encoding an array")?;
         let mut cursor = 0usize;
         for value in self {
             let aligned = align_up(cursor, T::ALIGN);
             out[cursor..aligned].fill(0);
             cursor = aligned;
             let len = value.encode_len();
-            value.encode(&mut out[cursor..cursor + len]);
+            value.encode(&mut out[cursor..cursor + len])?;
             cursor += len;
         }
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        core::array::from_fn(|_| {
-            *cursor = align_up(*cursor, T::ALIGN);
-            T::decode(bytes, cursor)
-        })
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let mut values = Vec::with_capacity(N);
+        for _ in 0..N {
+            *cursor =
+                checked_align_up(*cursor, T::ALIGN).ok_or(BehaviorError::ArithmeticOverflow {
+                    operation: "aligning an array behavior field",
+                })?;
+            values.push(T::decode(bytes, cursor)?);
+        }
+        values
+            .try_into()
+            .map_err(|_| BehaviorError::ArithmeticOverflow {
+                operation: "constructing a decoded behavior array",
+            })
     }
 }
 
@@ -601,14 +681,18 @@ where
         let mut cursor = 4usize;
         for value in self {
             cursor = align_up(cursor, T::ALIGN);
-            cursor += value.encode_len();
+            cursor = cursor.saturating_add(value.encode_len());
         }
         cursor
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
-        let len = u32::try_from(self.len()).expect("vector length exceeds u32::MAX");
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), self.encode_len(), "encoding a vector")?;
+        let len = u32::try_from(self.len()).map_err(|_| BehaviorError::CollectionTooLarge {
+            type_name: "Vec",
+            len: self.len(),
+        })?;
         out[..4].copy_from_slice(&len.to_le_bytes());
         let mut cursor = 4usize;
         for value in self {
@@ -616,24 +700,26 @@ where
             out[cursor..aligned].fill(0);
             cursor = aligned;
             let value_len = value.encode_len();
-            value.encode(&mut out[cursor..cursor + value_len]);
+            value.encode(&mut out[cursor..cursor + value_len])?;
             cursor += value_len;
         }
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let mut raw = [0u8; 4];
-        raw.copy_from_slice(&bytes[*cursor..*cursor + 4]);
-        let len = u32::from_le_bytes(raw) as usize;
-        *cursor += 4;
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let len =
+            u32::from_le_bytes(read_array(bytes, cursor, "decoding a vector length")?) as usize;
 
-        let mut values = Vec::with_capacity(len);
+        let mut values = Vec::new();
         for _ in 0..len {
-            *cursor = align_up(*cursor, T::ALIGN);
-            values.push(T::decode(bytes, cursor));
+            *cursor =
+                checked_align_up(*cursor, T::ALIGN).ok_or(BehaviorError::ArithmeticOverflow {
+                    operation: "aligning a vector behavior field",
+                })?;
+            values.push(T::decode(bytes, cursor)?);
         }
-        values
+        Ok(values)
     }
 }
 
@@ -642,26 +728,35 @@ impl BehaviorFieldCodec for String {
 
     #[inline]
     fn encode_len(&self) -> usize {
-        4 + self.len()
+        4usize.saturating_add(self.len())
     }
 
     #[inline]
-    fn encode(&self, out: &mut [u8]) {
-        let len = u32::try_from(self.len()).expect("string length exceeds u32::MAX");
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        require_len(out.len(), self.encode_len(), "encoding a string")?;
+        let len = u32::try_from(self.len()).map_err(|_| BehaviorError::CollectionTooLarge {
+            type_name: "String",
+            len: self.len(),
+        })?;
         out[..4].copy_from_slice(&len.to_le_bytes());
         out[4..4 + self.len()].copy_from_slice(self.as_bytes());
+        Ok(())
     }
 
     #[inline]
-    fn decode(bytes: &[u8], cursor: &mut usize) -> Self {
-        let mut raw = [0u8; 4];
-        raw.copy_from_slice(&bytes[*cursor..*cursor + 4]);
-        let len = u32::from_le_bytes(raw) as usize;
-        *cursor += 4;
-        let end = *cursor + len;
+    fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
+        let len =
+            u32::from_le_bytes(read_array(bytes, cursor, "decoding a string length")?) as usize;
+        let available = bytes.len().saturating_sub(*cursor);
+        require_len(available, len, "decoding a string")?;
+        let end = cursor
+            .checked_add(len)
+            .ok_or(BehaviorError::ArithmeticOverflow {
+                operation: "decoding a string",
+            })?;
         let value = String::from_utf8(bytes[*cursor..end].to_vec())
-            .expect("encoded behavior string is not valid UTF-8");
+            .map_err(|_| BehaviorError::InvalidUtf8)?;
         *cursor = end;
-        value
+        Ok(value)
     }
 }

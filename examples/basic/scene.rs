@@ -380,6 +380,7 @@ fn build_demo_plan(
     builder.build()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_demo_phase(
     builder: &mut PlanBuilder,
     translation: &mut Vec3,

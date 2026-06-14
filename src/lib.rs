@@ -1,5 +1,8 @@
-//! `bevy_behaviors` provides packed, entity-owned behavior plans with batched
-//! state transitions and low-overhead phase orchestration.
+//! Packed, entity-owned behavior plans for Bevy ECS.
+//!
+//! See `summary.md` in the crate root for the runtime model and onboarding guide.
+
+#![forbid(unsafe_code)]
 
 mod behavior;
 mod codec;
@@ -10,17 +13,16 @@ mod state;
 
 pub mod prelude;
 
-pub use behavior::{Behavior, BehaviorDescribe};
+pub use behavior::Behavior;
 pub use codec::{align_up, padding_for, push_aligned_bytes, BehaviorFieldCodec};
 pub use error::BehaviorError;
 pub use plan::{
     BehaviorEntry, Phase, PhaseProgress, PhaseState, Plan, PlanBuilder, PlanCompletionQueue,
-    PlanState, PlanWorkQueue,
+    PlanFailure, PlanFailureQueue, PlanState, PlanWorkQueue,
 };
 pub use plugin::{BehaviorsPlugin, BehaviorsSet};
 pub use state::{
-    BehaviorPolicy, BehaviorState, BehaviorTransition, BehaviorTransitionBatch, PhaseCompletion,
-    PhaseStatus,
+    BehaviorPolicy, BehaviorState, BehaviorTransition, BehaviorTransitionBatch, PhaseStatus,
 };
 
 #[cfg(feature = "derive")]

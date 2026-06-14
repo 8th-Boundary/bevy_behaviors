@@ -375,9 +375,9 @@ fn prepare_visual_scene(
         visual_material: visual_material.clone(),
     };
 
-    for entity_index in 0..entity_count {
+    for (entity_index, color) in colors.iter_mut().enumerate() {
         let base_color = visual_base_color(entity_index, layout);
-        colors[entity_index] = color_to_array(base_color);
+        *color = color_to_array(base_color);
         bundles.push(build_visual_bundle(
             entity_index,
             layout,
@@ -393,11 +393,7 @@ fn prepare_visual_scene(
 
     Ok(PreparedVisualScene {
         layout,
-        color_buffer: InstanceColorBuffer::new(
-            color_buffer_handle,
-            entity_count,
-            entity_count,
-        ),
+        color_buffer: InstanceColorBuffer::new(color_buffer_handle, entity_count, entity_count),
         spawn_assets,
         bundles,
     })
@@ -812,11 +808,7 @@ fn make_bench_translate(
         0.0,
         (entity_index % 17) as f32 * 0.03,
     );
-    let delta = Vec3::new(
-        rng.next_f32(-1.2, 1.4),
-        0.0,
-        rng.next_f32(-1.0, 1.0),
-    );
+    let delta = Vec3::new(rng.next_f32(-1.2, 1.4), 0.0, rng.next_f32(-1.0, 1.0));
     Translate::new(
         base,
         Vec3::new(base.x + delta.x, base.y + delta.y, base.z + delta.z),
@@ -895,7 +887,7 @@ fn color_to_array(color: Color) -> [f32; 4] {
 fn grid_dimensions(entity_count: usize) -> (usize, usize) {
     let columns = (entity_count as f32).sqrt().ceil() as usize;
     let columns = columns.max(1);
-    let rows = (entity_count + columns - 1) / columns;
+    let rows = entity_count.div_ceil(columns);
     (columns, rows.max(1))
 }
 
@@ -981,7 +973,8 @@ pub(crate) fn seed_visual_population(
     mut color_buffer: ResMut<InstanceColorBuffer>,
     cubes: Query<(Entity, &MeshTag), With<DemoCube>>,
 ) {
-    let mut entities: Vec<(u32, Entity)> = cubes.iter().map(|(entity, tag)| (tag.0, entity)).collect();
+    let mut entities: Vec<(u32, Entity)> =
+        cubes.iter().map(|(entity, tag)| (tag.0, entity)).collect();
     entities.sort_unstable_by_key(|(tag, _)| *tag);
 
     population.entities.clear();
@@ -1077,6 +1070,7 @@ pub(crate) fn remove_visual_entities(world: &mut World, amount: usize) {
     world.resource_mut::<InstanceColorBuffer>().len = new_len;
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn restart_visual_plans(
     mut completed: ResMut<PlanCompletionQueue>,
     mut work_queue: ResMut<PlanWorkQueue>,
@@ -1099,14 +1093,14 @@ pub(crate) fn restart_visual_plans(
             continue;
         };
 
-        if plan.state.is_terminal() && plan.state != PlanState::Success {
+        if plan.state().is_terminal() && plan.state() != PlanState::Success {
             panic!(
                 "visual plan on entity {entity:?} entered terminal failure state {state:?}",
-                state = plan.state
+                state = plan.state()
             );
         }
 
-        if plan.state != PlanState::Success {
+        if plan.state() != PlanState::Success {
             continue;
         }
 
@@ -1133,6 +1127,7 @@ pub(crate) fn restart_visual_plans(
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn restart_looping_plans(
     mut completed: ResMut<PlanCompletionQueue>,
     mut work_queue: ResMut<PlanWorkQueue>,
@@ -1158,14 +1153,14 @@ pub(crate) fn restart_looping_plans(
             continue;
         };
 
-        if plan.state.is_terminal() && plan.state != PlanState::Success {
+        if plan.state().is_terminal() && plan.state() != PlanState::Success {
             panic!(
                 "benchmark plan on entity {entity:?} entered terminal failure state {state:?}",
-                state = plan.state
+                state = plan.state()
             );
         }
 
-        if plan.state != PlanState::Success {
+        if plan.state() != PlanState::Success {
             continue;
         }
 
@@ -1173,7 +1168,8 @@ pub(crate) fn restart_looping_plans(
         rotation.0 = Quat::IDENTITY;
         scale.0 = Vec3::splat(1.0);
         color.0 = Color::WHITE;
-        plan.reset_runtime();
+        plan.reset_runtime()
+            .expect("completed plans must be resettable");
         work_queue.enqueue(entity);
         restarted += 1;
     }

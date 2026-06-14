@@ -25,10 +25,10 @@ struct PlanSnapshot {
 impl PlanSnapshot {
     fn from_plan(plan: &Plan) -> Self {
         Self {
-            phase_index: plan.current.index as usize,
-            state: plan.state,
-            phase_status: plan.current.status,
-            active: plan.current.status.is_active(),
+            phase_index: plan.current().index as usize,
+            state: plan.state(),
+            phase_status: plan.current().status,
+            active: plan.current().status.is_active(),
         }
     }
 }
@@ -158,6 +158,7 @@ pub(crate) fn track_plan_events(
     tracker.observe(time.elapsed_secs_f64(), PlanSnapshot::from_plan(plan));
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn update_hud(
     plan_query: Query<&Plan, With<PrimaryDemoCube>>,
     cube_query: Query<
@@ -188,7 +189,7 @@ pub(crate) fn update_hud(
     let cube_count = cube_count_query.iter().count();
 
     if let Ok(mut background) = panel_query.single_mut() {
-        background.0 = hud_panel_color(plan.state);
+        background.0 = hud_panel_color(plan.state());
     }
 
     let material_color = materials
@@ -211,6 +212,7 @@ pub(crate) fn update_hud(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_hud_text(
     plan: &Plan,
     cube_count: usize,
@@ -227,18 +229,18 @@ fn build_hud_text(
     lines.push("Behaviors demo".to_string());
     lines.push(format!(
         "Plan: {}   Phase: {}   Active entries: {}   Remaining: {}",
-        plan.state,
+        plan.state(),
         phase_label(plan),
         active_entries(translate, rotate, scale, tint),
         remaining_entries(plan)
     ));
     lines.push(format!(
         "Phase progress: total={} running={} success={} cancelled={} error={}",
-        plan.progress.total,
-        plan.progress.running,
-        plan.progress.success,
-        plan.progress.cancelled,
-        plan.progress.error
+        plan.progress().total,
+        plan.progress().running,
+        plan.progress().success,
+        plan.progress().cancelled,
+        plan.progress().error
     ));
     lines.push(format!("Instances: {}", cube_count));
     lines.push(String::new());
@@ -286,14 +288,14 @@ fn build_hud_text(
 fn phase_label(plan: &Plan) -> String {
     let total_phases = plan.phase_count();
 
-    if plan.state.is_inactive() {
+    if plan.state().is_inactive() {
         "idle".to_string()
     } else if total_phases == 0 {
         "0/0".to_string()
-    } else if plan.current.index as usize >= total_phases {
+    } else if plan.current().index as usize >= total_phases {
         format!("{total_phases}/{total_phases} (done)")
     } else {
-        format!("{}/{}", plan.current.index + 1, total_phases)
+        format!("{}/{}", plan.current().index + 1, total_phases)
     }
 }
 
@@ -315,7 +317,7 @@ fn active_entries(
 }
 
 fn remaining_entries(plan: &Plan) -> u32 {
-    plan.progress.running as u32
+    plan.progress().running as u32
 }
 
 fn hud_panel_color(state: PlanState) -> Color {

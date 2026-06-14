@@ -3,30 +3,39 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::prelude::World;
 use core::any::TypeId;
 
+use crate::error::BehaviorError;
 use crate::state::{BehaviorPolicy, BehaviorState};
 
+/// A component that can be baked into and activated by a [`crate::Plan`].
 pub trait Behavior: Component<Mutability = Mutable> + Send + Sync + 'static {
+    /// Whether phase exit deactivates or removes this component.
     const POLICY: BehaviorPolicy;
+
+    /// Required alignment of the encoded behavior payload.
     const ALIGN: usize;
 
+    /// Number of bytes required by [`Behavior::encode`].
     fn encode_len(&self) -> usize;
-    fn encode(&self, out: &mut [u8]);
-    fn decode(bytes: &[u8]) -> Self
+
+    /// Encode this behavior into an exactly-sized output buffer.
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError>;
+
+    /// Decode a behavior from bytes previously produced by [`Behavior::encode`].
+    fn decode(bytes: &[u8]) -> Result<Self, BehaviorError>
     where
         Self: Sized;
 
+    /// Return the component's authoritative lifecycle state.
     fn state(&self) -> BehaviorState;
-    fn set_state(&mut self, state: BehaviorState);
-}
 
-pub trait BehaviorDescribe {
-    fn describe(&self) -> String;
+    /// Replace the component's authoritative lifecycle state.
+    fn set_state(&mut self, state: BehaviorState);
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct BehaviorRuntimeInfo {
     pub type_id: TypeId,
-    pub enter: fn(&mut World, Entity, &[u8], BehaviorState),
+    pub enter: fn(&mut World, Entity, &[u8], BehaviorState) -> Result<(), BehaviorError>,
     pub exit: fn(&mut World, Entity),
 }
 
@@ -50,18 +59,22 @@ fn enter_behavior<T>(
     entity: Entity,
     bytes: &[u8],
     state: BehaviorState,
-)
+) -> Result<(), BehaviorError>
 where
     T: Behavior,
 {
-    let mut entity = world.entity_mut(entity);
-    let mut value = T::decode(bytes);
+    let Ok(mut entity) = world.get_entity_mut(entity) else {
+        return Ok(());
+    };
+
+    let mut value = T::decode(bytes)?;
     value.set_state(state);
     if let Some(mut existing) = entity.get_mut::<T>() {
         *existing = value;
     } else {
         entity.insert(value);
     }
+    Ok(())
 }
 
 #[inline]
@@ -69,7 +82,10 @@ fn exit_behavior<T>(world: &mut World, entity: Entity)
 where
     T: Behavior,
 {
-    let mut entity = world.entity_mut(entity);
+    let Ok(mut entity) = world.get_entity_mut(entity) else {
+        return;
+    };
+
     match T::POLICY {
         BehaviorPolicy::StateBased => {
             if let Some(mut value) = entity.get_mut::<T>() {

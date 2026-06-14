@@ -1,13 +1,19 @@
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate};
-use bevy_ecs::prelude::{Commands, Entity, Query, ResMut};
+use bevy_ecs::prelude::{Commands, Entity, Query, Res, ResMut};
 use bevy_ecs::schedule::{IntoScheduleConfigs, SystemSet};
 
-use crate::plan::{Plan, PlanCompletionQueue, PlanWorkQueue};
+use crate::plan::{Plan, PlanCompletionQueue, PlanFailureQueue, PlanWorkQueue};
 
+/// Scheduling sets used by [`BehaviorsPlugin`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
 pub enum BehaviorsSet {
+    /// Activate plans and phases before user update systems.
     Activate,
+
+    /// Reserved for user systems that finalize behavior transitions.
     Finalize,
+
+    /// Consume terminal transitions and advance plans.
     Advance,
 }
 
@@ -16,6 +22,8 @@ struct PlanClock {
     tick: u32,
 }
 
+/// Installs plan orchestration resources and systems.
+#[derive(Default)]
 pub struct BehaviorsPlugin;
 
 impl Plugin for BehaviorsPlugin {
@@ -23,6 +31,7 @@ impl Plugin for BehaviorsPlugin {
         app.init_resource::<PlanClock>()
             .init_resource::<PlanWorkQueue>()
             .init_resource::<PlanCompletionQueue>()
+            .init_resource::<PlanFailureQueue>()
             .configure_sets(PreUpdate, BehaviorsSet::Activate)
             .configure_sets(
                 PostUpdate,
@@ -56,30 +65,33 @@ fn enqueue_added_plans(
 }
 
 fn process_plan_queue_pre(
-    clock: ResMut<'_, PlanClock>,
+    clock: Res<'_, PlanClock>,
     commands: Commands<'_, '_>,
     queue: ResMut<'_, PlanWorkQueue>,
     completed: ResMut<'_, PlanCompletionQueue>,
+    failures: ResMut<'_, PlanFailureQueue>,
     plans: Query<'_, '_, (Entity, &mut Plan)>,
 ) {
-    process_plan_queue(clock, commands, queue, completed, plans);
+    process_plan_queue(clock, commands, queue, completed, failures, plans);
 }
 
 fn process_plan_queue_post(
-    clock: ResMut<'_, PlanClock>,
+    clock: Res<'_, PlanClock>,
     commands: Commands<'_, '_>,
     queue: ResMut<'_, PlanWorkQueue>,
     completed: ResMut<'_, PlanCompletionQueue>,
+    failures: ResMut<'_, PlanFailureQueue>,
     plans: Query<'_, '_, (Entity, &mut Plan)>,
 ) {
-    process_plan_queue(clock, commands, queue, completed, plans);
+    process_plan_queue(clock, commands, queue, completed, failures, plans);
 }
 
 fn process_plan_queue(
-    clock: ResMut<'_, PlanClock>,
+    clock: Res<'_, PlanClock>,
     mut commands: Commands<'_, '_>,
     mut queue: ResMut<'_, PlanWorkQueue>,
     mut completed: ResMut<'_, PlanCompletionQueue>,
+    mut failures: ResMut<'_, PlanFailureQueue>,
     mut plans: Query<'_, '_, (Entity, &mut Plan)>,
 ) {
     for entity in queue.drain() {
@@ -88,10 +100,11 @@ fn process_plan_queue(
         };
 
         if let Err(error) = plan.drive(entity, &mut commands, clock.tick) {
-            panic!("failed to drive queued plan for entity {entity:?}: {error}");
+            plan.mark_failed();
+            failures.enqueue(entity, error);
         }
 
-        if plan.state.is_terminal() {
+        if plan.state().is_terminal() {
             completed.enqueue(entity);
         }
     }

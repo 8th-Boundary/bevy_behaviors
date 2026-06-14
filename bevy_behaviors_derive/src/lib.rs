@@ -16,8 +16,6 @@ pub fn derive_behavior(input: TokenStream) -> TokenStream {
 
 fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
     let ident = &input.ident;
-    let generics = &input.generics;
-
     let fields = match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Named(FieldsNamed { named, .. }) => named.iter().collect::<Vec<_>>(),
@@ -65,7 +63,7 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
             combine_error(
                 &mut errors,
                 Error::new_spanned(
-                    &fields[index],
+                    fields[index],
                     "the behavior state field must have type `BehaviorState`",
                 ),
             );
@@ -96,57 +94,110 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
 
     let field_idents = fields
         .iter()
-        .map(|field| field.ident.as_ref().expect("named struct fields always have identifiers"))
+        .map(|field| {
+            field
+                .ident
+                .as_ref()
+                .expect("named struct fields always have identifiers")
+        })
         .collect::<Vec<_>>();
     let field_types = fields.iter().map(|field| &field.ty).collect::<Vec<_>>();
+    let mut generics = input.generics.clone();
+    {
+        let where_clause = generics.make_where_clause();
+        for ty in &field_types {
+            where_clause
+                .predicates
+                .push(syn::parse_quote!(#ty: ::bevy_behaviors::BehaviorFieldCodec));
+        }
+    }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
-    let align_expr = field_types.iter().fold(
-        quote!(1usize),
-        |acc, ty| {
-            quote!({
-                if #acc > <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN {
-                    #acc
-                } else {
-                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN
+    let align_expr = field_types.iter().fold(quote!(1usize), |acc, ty| {
+        quote!({
+            if #acc > <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN {
+                #acc
+            } else {
+                <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN
+            }
+        })
+    });
+
+    let encode_len_fields = field_idents
+        .iter()
+        .zip(field_types.iter())
+        .map(|(ident, ty)| {
+            quote! {
+                cursor = ::bevy_behaviors::align_up(
+                    cursor,
+                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
+                );
+                cursor = cursor.saturating_add(
+                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::encode_len(&self.#ident),
+                );
+            }
+        });
+
+    let encode_fields = field_idents
+        .iter()
+        .zip(field_types.iter())
+        .map(|(ident, ty)| {
+            quote! {
+                let aligned = ::bevy_behaviors::align_up(
+                    cursor,
+                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
+                );
+                if aligned > out.len() {
+                    return Err(::bevy_behaviors::BehaviorError::CodecBufferTooSmall {
+                        operation: "aligning a derived behavior field",
+                        needed: aligned,
+                        available: out.len(),
+                    });
                 }
-            })
-        },
-    );
+                out[cursor..aligned].fill(0);
+                cursor = aligned;
+                let len =
+                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::encode_len(&self.#ident);
+                let end = cursor.checked_add(len).ok_or(
+                    ::bevy_behaviors::BehaviorError::ArithmeticOverflow {
+                        operation: "encoding a derived behavior field",
+                    },
+                )?;
+                if end > out.len() {
+                    return Err(::bevy_behaviors::BehaviorError::CodecBufferTooSmall {
+                        operation: "encoding a derived behavior field",
+                        needed: end,
+                        available: out.len(),
+                    });
+                }
+                <#ty as ::bevy_behaviors::BehaviorFieldCodec>::encode(
+                    &self.#ident,
+                    &mut out[cursor..end],
+                )?;
+                cursor = end;
+            }
+        });
 
-    let encode_len_fields = field_idents.iter().zip(field_types.iter()).map(|(ident, ty)| {
-        quote! {
-            cursor = ::bevy_behaviors::align_up(
-                cursor,
-                <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
-            );
-            cursor += self.#ident.encode_len();
-        }
-    });
-
-    let encode_fields = field_idents.iter().zip(field_types.iter()).map(|(ident, ty)| {
-        quote! {
-            let aligned = ::bevy_behaviors::align_up(
-                cursor,
-                <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
-            );
-            out[cursor..aligned].fill(0);
-            cursor = aligned;
-            let len = self.#ident.encode_len();
-            self.#ident.encode(&mut out[cursor..cursor + len]);
-            cursor += len;
-        }
-    });
-
-    let decode_fields = field_idents.iter().zip(field_types.iter()).map(|(ident, ty)| {
-        quote! {
-            cursor = ::bevy_behaviors::align_up(
-                cursor,
-                <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
-            );
-            let #ident = <#ty as ::bevy_behaviors::BehaviorFieldCodec>::decode(bytes, &mut cursor);
-        }
-    });
+    let decode_fields = field_idents
+        .iter()
+        .zip(field_types.iter())
+        .map(|(ident, ty)| {
+            quote! {
+                cursor = ::bevy_behaviors::align_up(
+                    cursor,
+                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
+                );
+                if cursor > bytes.len() {
+                    return Err(::bevy_behaviors::BehaviorError::CodecBufferTooSmall {
+                        operation: "aligning a decoded behavior field",
+                        needed: cursor,
+                        available: bytes.len(),
+                    });
+                }
+                let #ident =
+                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::decode(bytes, &mut cursor)?;
+            }
+        });
 
     let build_fields = field_idents.iter().map(|ident| quote!(#ident));
 
@@ -163,18 +214,32 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
             }
 
             #[inline]
-            fn encode(&self, out: &mut [u8]) {
+            fn encode(
+                &self,
+                out: &mut [u8],
+            ) -> ::core::result::Result<(), ::bevy_behaviors::BehaviorError> {
+                let expected = self.encode_len();
+                if out.len() < expected {
+                    return Err(::bevy_behaviors::BehaviorError::CodecBufferTooSmall {
+                        operation: "encoding a derived behavior",
+                        needed: expected,
+                        available: out.len(),
+                    });
+                }
                 let mut cursor = 0usize;
                 #(#encode_fields)*
+                Ok(())
             }
 
             #[inline]
-            fn decode(bytes: &[u8]) -> Self {
+            fn decode(
+                bytes: &[u8],
+            ) -> ::core::result::Result<Self, ::bevy_behaviors::BehaviorError> {
                 let mut cursor = 0usize;
                 #(#decode_fields)*
-                Self {
+                Ok(Self {
                     #(#build_fields),*
-                }
+                })
             }
 
             #[inline]
@@ -190,14 +255,23 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
     })
 }
 
-fn parse_behavior_policy(attrs: &[Attribute], ident: &syn::Ident) -> Result<proc_macro2::TokenStream> {
+fn parse_behavior_policy(
+    attrs: &[Attribute],
+    ident: &syn::Ident,
+) -> Result<proc_macro2::TokenStream> {
     let mut policy: Option<LitStr> = None;
 
-    for attr in attrs.iter().filter(|attr| attr.path().is_ident("behavior_policy")) {
+    for attr in attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("behavior_policy"))
+    {
         match &attr.meta {
             syn::Meta::NameValue(name_value) => {
                 if policy.is_some() {
-                    return Err(Error::new_spanned(attr, "duplicate `behavior_policy` attribute"));
+                    return Err(Error::new_spanned(
+                        attr,
+                        "duplicate `behavior_policy` attribute",
+                    ));
                 }
 
                 let expr = &name_value.value;
@@ -229,9 +303,7 @@ fn parse_behavior_policy(attrs: &[Attribute], ident: &syn::Ident) -> Result<proc
         }
     }
 
-    let policy = policy.unwrap_or_else(|| {
-        LitStr::new("state_based", ident.span())
-    });
+    let policy = policy.unwrap_or_else(|| LitStr::new("state_based", ident.span()));
 
     let value = policy.value();
     let token = match value.trim().to_ascii_lowercase().as_str() {
@@ -258,6 +330,13 @@ fn has_behavior_state_attr(field: &Field) -> Result<bool> {
     for attr in &field.attrs {
         if !attr.path().is_ident("behavior_state") {
             continue;
+        }
+
+        if !matches!(attr.meta, syn::Meta::Path(_)) {
+            return Err(Error::new_spanned(
+                attr,
+                "expected `#[behavior_state]` without arguments",
+            ));
         }
 
         if found {

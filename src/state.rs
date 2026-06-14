@@ -267,36 +267,6 @@ impl FromStr for PlanState {
     }
 }
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PhaseCompletion {
-    AllSuccess = 0,
-    AnySuccess = 1,
-    AllTerminal = 2,
-    Manual = 3,
-}
-
-impl Default for PhaseCompletion {
-    #[inline]
-    fn default() -> Self {
-        Self::AllTerminal
-    }
-}
-
-impl PhaseCompletion {
-    #[inline]
-    pub const fn is_complete(self, progress: &crate::plan::PhaseProgress) -> bool {
-        match self {
-            Self::AllSuccess => progress.success as u32 == progress.total as u32 && progress.running == 0,
-            Self::AnySuccess => progress.success > 0,
-            Self::AllTerminal => {
-                progress.success + progress.cancelled + progress.error == progress.total
-            }
-            Self::Manual => false,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BehaviorTransition {
     pub entity: Entity,
@@ -322,16 +292,77 @@ impl BehaviorTransition {
     }
 }
 
-#[derive(Debug)]
-pub struct BehaviorTransitionBatch(pub SmallVec<[BehaviorTransition; 16]>);
+/// Deferred batch of component lifecycle transitions.
+#[derive(Debug, Default)]
+pub struct BehaviorTransitionBatch(SmallVec<[BehaviorTransition; 16]>);
+
+impl BehaviorTransitionBatch {
+    /// Construct an empty transition batch.
+    #[inline]
+    pub const fn new() -> Self {
+        Self(SmallVec::new_const())
+    }
+
+    /// Append a transition.
+    #[inline]
+    pub fn push(&mut self, transition: BehaviorTransition) {
+        self.0.push(transition);
+    }
+
+    /// Remove all transitions while retaining allocated storage.
+    #[inline]
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Return whether the batch is empty.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Return the number of transitions in the batch.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl Extend<BehaviorTransition> for BehaviorTransitionBatch {
+    fn extend<T>(&mut self, iter: T)
+    where
+        T: IntoIterator<Item = BehaviorTransition>,
+    {
+        self.0.extend(iter);
+    }
+}
+
+impl FromIterator<BehaviorTransition> for BehaviorTransitionBatch {
+    fn from_iter<T>(iter: T) -> Self
+    where
+        T: IntoIterator<Item = BehaviorTransition>,
+    {
+        Self(iter.into_iter().collect())
+    }
+}
+
+impl From<BehaviorTransition> for BehaviorTransitionBatch {
+    #[inline]
+    fn from(transition: BehaviorTransition) -> Self {
+        let mut batch = Self::new();
+        batch.push(transition);
+        batch
+    }
+}
 
 impl Command for BehaviorTransitionBatch {
     fn apply(self, world: &mut World) {
         let mut dirty_entities: SmallVec<[Entity; 16]> = SmallVec::new();
+        let mut failures = SmallVec::<[(Entity, BehaviorError); 4]>::new();
 
         for transition in self.0 {
             let entity = transition.entity;
-            let changed = {
+            let result = {
                 let Ok(mut entity) = world.get_entity_mut(entity) else {
                     continue;
                 };
@@ -343,21 +374,25 @@ impl Command for BehaviorTransitionBatch {
                 plan.apply_transition(transition)
             };
 
-            if changed {
-                dirty_entities.push(entity);
+            match result {
+                Ok(true) => dirty_entities.push(entity),
+                Ok(false) => {}
+                Err(error) => failures.push((entity, error)),
             }
         }
 
-        if dirty_entities.is_empty() {
-            return;
+        for (entity, error) in failures {
+            crate::plan::report_plan_failure(world, entity, error);
         }
 
-        let Some(mut queue) = world.get_resource_mut::<PlanWorkQueue>() else {
-            return;
-        };
+        if !dirty_entities.is_empty() {
+            let Some(mut queue) = world.get_resource_mut::<PlanWorkQueue>() else {
+                return;
+            };
 
-        for entity in dirty_entities {
-            queue.enqueue(entity);
+            for entity in dirty_entities {
+                queue.enqueue(entity);
+            }
         }
     }
 }

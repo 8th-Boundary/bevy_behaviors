@@ -88,11 +88,12 @@ fn update_behavior_inspector_selection(
     selection.selected = Some(targets[next_index]);
 }
 
+#[allow(clippy::type_complexity)]
 fn update_behavior_inspector(
     selection: Res<'_, BehaviorInspectorSelection>,
     plans: Query<
-        '_, 
-        '_, 
+        '_,
+        '_,
         (
             Entity,
             Option<&Name>,
@@ -126,7 +127,7 @@ fn update_behavior_inspector(
     };
 
     if let Ok(mut background) = panel_query.single_mut() {
-        background.0 = inspector_color(plan.state);
+        background.0 = inspector_color(plan.state());
     }
 
     if let Ok(mut text) = text_query.single_mut() {
@@ -134,6 +135,7 @@ fn update_behavior_inspector(
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn selected_plan<'w, 's>(
     selection: &BehaviorInspectorSelection,
     plans: &'w Query<
@@ -191,18 +193,18 @@ fn build_inspector_text(
     ));
     lines.push(format!(
         "Plan: {}  Phase: {}  Active: {}  Remaining: {}",
-        plan.state,
+        plan.state(),
         phase_label(plan),
-        plan.current.status.is_active(),
+        plan.current().status.is_active(),
         remaining_entries(plan)
     ));
     lines.push(format!(
         "Progress: total={} running={} success={} cancelled={} error={}",
-        plan.progress.total,
-        plan.progress.running,
-        plan.progress.success,
-        plan.progress.cancelled,
-        plan.progress.error
+        plan.progress().total,
+        plan.progress().running,
+        plan.progress().success,
+        plan.progress().cancelled,
+        plan.progress().error
     ));
     lines.push(String::new());
     lines.push("Behaviors".to_string());
@@ -230,19 +232,19 @@ fn build_inspector_text(
 fn phase_label(plan: &Plan) -> String {
     let total_phases = plan.phase_count();
 
-    if plan.state.is_inactive() {
+    if plan.state().is_inactive() {
         "idle".to_string()
     } else if total_phases == 0 {
         "0/0".to_string()
-    } else if plan.current.index as usize >= total_phases {
+    } else if plan.current().index as usize >= total_phases {
         format!("{total_phases}/{total_phases} (done)")
     } else {
-        format!("{}/{}", plan.current.index + 1, total_phases)
+        format!("{}/{}", plan.current().index + 1, total_phases)
     }
 }
 
 fn remaining_entries(plan: &Plan) -> u32 {
-    plan.progress.running as u32
+    plan.progress().running as u32
 }
 
 fn inspector_color(state: PlanState) -> Color {

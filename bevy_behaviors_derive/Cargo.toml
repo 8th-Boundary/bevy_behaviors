@@ -2,15 +2,20 @@
 name = "bevy_behaviors_derive"
 version = "0.1.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+rust-version = "1.89.0"
+license = "MIT"
 publish = false
 description = "Derive and attribute macros for bevy_behaviors"
+repository = "https://github.com/8th-Boundary/bevy_behaviors"
+homepage = "https://github.com/8th-Boundary/bevy_behaviors"
+authors = ["8th Boundary"]
+keywords = ["bevy", "ecs", "derive", "behavior"]
+categories = ["game-development"]
 
 [lib]
 proc-macro = true
 
 [dependencies]
-blake3 = "1"
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }

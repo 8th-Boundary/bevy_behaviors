@@ -45,16 +45,16 @@ pub(crate) fn report_bench(
     let mut running_plans = 0usize;
 
     for plan in &plans {
-        if plan.state.is_active() {
+        if plan.state().is_active() {
             active_plans += 1;
         }
 
-        if plan.current.status.is_active() {
-            active_entries += usize::from(plan.progress.running);
-            remaining_entries += u64::from(plan.progress.running);
+        if plan.current().status.is_active() {
+            active_entries += usize::from(plan.progress().running);
+            remaining_entries += u64::from(plan.progress().running);
         }
 
-        if plan.state.is_active() {
+        if plan.state().is_active() {
             running_plans += 1;
         }
     }

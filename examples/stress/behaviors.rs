@@ -11,7 +11,9 @@ type Transitions = SmallVec<[BehaviorTransition; 16]>;
 
 fn flush_transitions(commands: &mut Commands<'_, '_>, transitions: &mut Transitions) {
     if !transitions.is_empty() {
-        commands.queue(BehaviorTransitionBatch(std::mem::take(transitions)));
+        commands.queue(BehaviorTransitionBatch::from_iter(std::mem::take(
+            transitions,
+        )));
     }
 }
 

@@ -2,16 +2,20 @@
 name = "bevy_behaviors"
 version = "0.1.0"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+rust-version = "1.89.0"
+license = "MIT"
 publish = false
-description = "Concurrent behavior plans for Bevy ECS"
+description = "Packed, entity-owned behavior plans for Bevy ECS"
+repository = "https://github.com/8th-Boundary/bevy_behaviors"
+homepage = "https://github.com/8th-Boundary/bevy_behaviors"
+readme = "README.md"
+authors = ["8th Boundary"]
+keywords = ["bevy", "ecs", "behavior", "scripting", "gamedev"]
+categories = ["game-development"]
 
 [features]
 default = ["derive"]
 derive = ["dep:bevy_behaviors_derive"]
-semantics = ["dep:bevy_semantics"]
-toggleables = ["dep:bevy_toggleables"]
-debug_checks = []
 
 [dependencies]
 bevy_app = "0.18.1"
@@ -19,10 +23,8 @@ bevy_ecs = "0.18.1"
 bevy_color = "0.18.1"
 bevy_math = "0.18.1"
 smallvec = "1"
-thiserror = "1"
-bevy_semantics = { path = "../bevy_semantics", optional = true }
-bevy_toggleables = { path = "../bevy_toggleables", optional = true }
-bevy_behaviors_derive = { path = "bevy_behaviors_derive", optional = true }
+thiserror = "2"
+bevy_behaviors_derive = { version = "0.1.0", path = "bevy_behaviors_derive", optional = true }
 
 [dev-dependencies]
 bevy = { version = "0.18.1", features = ["serialize", "bevy_dev_tools", "free_camera"] }
@@ -32,11 +34,19 @@ bytemuck = "1"
 [[example]]
 name = "basic"
 path = "examples/basic.rs"
+required-features = ["derive"]
+
+[[example]]
+name = "minimal"
+path = "examples/minimal.rs"
+required-features = ["derive"]
 
 [[example]]
 name = "stress"
 path = "examples/stress.rs"
+required-features = ["derive"]
 
 [[bench]]
 name = "stress"
 harness = false
+required-features = ["derive"]

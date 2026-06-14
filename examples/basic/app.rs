@@ -44,7 +44,10 @@ pub fn run() {
                 behaviors::tint_system,
             ),
         )
-        .add_systems(PostUpdate, behaviors::sync_tint_materials.in_set(PostSet::Sync))
+        .add_systems(
+            PostUpdate,
+            behaviors::sync_tint_materials.in_set(PostSet::Sync),
+        )
         .add_systems(PostUpdate, hud::track_plan_events.in_set(PostSet::Track))
         .add_systems(PostUpdate, hud::update_hud.in_set(PostSet::Hud))
         .run();

@@ -111,10 +111,7 @@ fn control_button(action: VisualControlAction) -> impl Bundle {
     )
 }
 
-fn setup_visual_entity_controls(
-    mut commands: Commands,
-    config: Res<config::BenchConfig>,
-) {
+fn setup_visual_entity_controls(mut commands: Commands, config: Res<config::BenchConfig>) {
     commands.spawn((
         Camera2d,
         Camera {
@@ -186,6 +183,7 @@ fn setup_visual_entity_controls(
         });
 }
 
+#[allow(clippy::type_complexity)]
 fn update_visual_entity_controls(
     mut commands: Commands,
     mut buttons: Query<

@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+/// Errors produced while building, decoding, or running a behavior plan.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum BehaviorError {
     #[error("behavior policy string is not recognized: {value:?}")]
@@ -31,4 +32,40 @@ pub enum BehaviorError {
 
     #[error("phase contains too many behaviors for u16 progress counters: {len}")]
     PhaseTooLarge { len: usize },
+
+    #[error(
+        "behavior codec buffer is too small while {operation}: needed {needed} bytes, available {available}"
+    )]
+    CodecBufferTooSmall {
+        operation: &'static str,
+        needed: usize,
+        available: usize,
+    },
+
+    #[error("invalid encoded value {value} for {type_name}")]
+    InvalidCodecValue { type_name: &'static str, value: u64 },
+
+    #[error("encoded behavior string is not valid UTF-8")]
+    InvalidUtf8,
+
+    #[error("{type_name} contains too many elements to encode: {len}")]
+    CollectionTooLarge { type_name: &'static str, len: usize },
+
+    #[error("integer overflow while {operation}")]
+    ArithmeticOverflow { operation: &'static str },
+
+    #[error("cannot reset a plan while it is active")]
+    CannotResetActivePlan,
+
+    #[error("invalid behavior transition from {from} to {to}")]
+    InvalidBehaviorTransition {
+        from: crate::BehaviorState,
+        to: crate::BehaviorState,
+    },
+
+    #[error("behavior transition source mismatch: expected {expected}, received {received}")]
+    BehaviorTransitionSourceMismatch {
+        expected: crate::BehaviorState,
+        received: crate::BehaviorState,
+    },
 }
