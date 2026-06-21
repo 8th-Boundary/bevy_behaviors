@@ -6,12 +6,14 @@ use bevy::{
     pbr::MaterialPlugin,
     prelude::*,
     render::{
-        render_asset::RenderAssets, renderer::RenderQueue, storage::GpuShaderStorageBuffer,
-        Extract, ExtractSchedule, RenderApp,
+        render_asset::RenderAssets,
+        renderer::RenderQueue,
+        storage::{GpuShaderBuffer, ShaderBuffer},
+        Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
     },
 };
 use bevy_behaviors::prelude::*;
-use bevy_ecs::schedule::IntoScheduleConfigs;
+use bevy_ecs::schedule::{ApplyDeferred, IntoScheduleConfigs};
 
 #[path = "../basic/behaviors.rs"]
 mod behaviors;
@@ -32,14 +34,29 @@ impl Plugin for StressShaderPlugin {
 
 struct InstanceColorSyncPlugin;
 
+const INSTANCE_COLOR_CHUNK_LEN: usize = 1024;
+
 impl Plugin for InstanceColorSyncPlugin {
     fn build(&self, app: &mut App) {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
 
-        render_app.add_systems(ExtractSchedule, sync_instance_colors);
+        render_app
+            .init_resource::<ExtractedInstanceColors>()
+            .add_systems(ExtractSchedule, extract_instance_colors)
+            .add_systems(
+                Render,
+                sync_instance_colors.in_set(RenderSystems::PrepareResources),
+            );
     }
+}
+
+#[derive(Resource, Default)]
+struct ExtractedInstanceColors {
+    handle: Option<Handle<ShaderBuffer>>,
+    colors: Vec<[f32; 4]>,
+    dirty_chunks: Vec<usize>,
 }
 
 struct VisualEntityControlsPlugin;
@@ -81,8 +98,16 @@ fn button_color(action: VisualControlAction, interaction: Interaction) -> Color 
 
 fn button_label(action: VisualControlAction) -> String {
     match action {
-        VisualControlAction::Add(amount) => format!("+{amount}"),
-        VisualControlAction::Remove(amount) => format!("-{amount}"),
+        VisualControlAction::Add(amount) => format!("+{}", compact_amount(amount)),
+        VisualControlAction::Remove(amount) => format!("-{}", compact_amount(amount)),
+    }
+}
+
+fn compact_amount(amount: usize) -> String {
+    if amount >= 1000 && amount.is_multiple_of(1000) {
+        format!("{}k", amount / 1000)
+    } else {
+        amount.to_string()
     }
 }
 
@@ -103,7 +128,7 @@ fn control_button(action: VisualControlAction) -> impl Bundle {
         children![(
             Text::new(button_label(action)),
             TextFont {
-                font_size: 16.0,
+                font_size: FontSize::Px(16.0),
                 ..default()
             },
             TextColor(BUTTON_TEXT),
@@ -126,7 +151,7 @@ fn setup_visual_entity_controls(mut commands: Commands, config: Res<config::Benc
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(12.0),
+                right: Val::Px(12.0),
                 top: Val::Px(12.0),
                 width: Val::Px(252.0),
                 padding: UiRect::all(Val::Px(12.0)),
@@ -141,7 +166,7 @@ fn setup_visual_entity_controls(mut commands: Commands, config: Res<config::Benc
             parent.spawn((
                 Text::new("Stress controls"),
                 TextFont {
-                    font_size: 18.0,
+                    font_size: FontSize::Px(18.0),
                     ..default()
                 },
                 TextColor(Color::WHITE),
@@ -150,7 +175,7 @@ fn setup_visual_entity_controls(mut commands: Commands, config: Res<config::Benc
             parent.spawn((
                 Text::new(format!("Active cubes: {}", config.entities)),
                 TextFont {
-                    font_size: 15.0,
+                    font_size: FontSize::Px(15.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.92, 0.94, 0.96)),
@@ -167,6 +192,18 @@ fn setup_visual_entity_controls(mut commands: Commands, config: Res<config::Benc
                 .with_children(|row| {
                     row.spawn(control_button(VisualControlAction::Add(1000)));
                     row.spawn(control_button(VisualControlAction::Remove(1000)));
+                });
+
+            parent
+                .spawn(Node {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn(control_button(VisualControlAction::Add(10_000)));
+                    row.spawn(control_button(VisualControlAction::Remove(10_000)));
                 });
 
             parent
@@ -222,39 +259,94 @@ fn refresh_visual_entity_controls_text(
     }
 }
 
-fn sync_instance_colors(
+#[allow(clippy::type_complexity)]
+fn extract_instance_colors(
     color_buffer: Extract<Res<scene::InstanceColorBuffer>>,
     tints: Extract<Query<(&MeshTag, &behaviors::Tint), With<scene::DemoCube>>>,
-    mut staging: Local<Vec<[f32; 4]>>,
-    buffers: Res<RenderAssets<GpuShaderStorageBuffer>>,
-    render_queue: Res<RenderQueue>,
+    changed_tints: Extract<
+        Query<(&MeshTag, &behaviors::Tint), (With<scene::DemoCube>, Changed<behaviors::Tint>)>,
+    >,
+    mut extracted: ResMut<ExtractedInstanceColors>,
 ) {
-    let Some(buffer) = buffers.get(&color_buffer.handle) else {
-        return;
-    };
+    let handle_changed = extracted.handle.as_ref() != Some(&color_buffer.handle);
+    let len_changed = extracted.colors.len() != color_buffer.len;
+    let full_sync = handle_changed || len_changed;
 
-    if staging.len() != color_buffer.len {
-        staging.resize(color_buffer.len, [0.0; 4]);
+    extracted.handle = Some(color_buffer.handle.clone());
+    extracted.dirty_chunks.clear();
+
+    if full_sync {
+        extracted.colors.resize(color_buffer.len, [0.0; 4]);
+        mark_dirty_range(&mut extracted.dirty_chunks, 0, color_buffer.len);
+
+        for (mesh_tag, tint) in &tints {
+            if let Some(slot) = extracted.colors.get_mut(mesh_tag.0 as usize) {
+                *slot = tint.current_linear();
+            }
+        }
+
+        return;
     }
 
-    for (mesh_tag, tint) in &tints {
-        let linear = tint.current.to_linear();
-        if let Some(slot) = staging.get_mut(mesh_tag.0 as usize) {
-            *slot = [linear.red, linear.green, linear.blue, linear.alpha];
+    for (mesh_tag, tint) in &changed_tints {
+        let slot_index = mesh_tag.0 as usize;
+        if let Some(slot) = extracted.colors.get_mut(mesh_tag.0 as usize) {
+            *slot = tint.current_linear();
+            mark_dirty_slot(&mut extracted.dirty_chunks, slot_index);
         }
     }
 
+    extracted.dirty_chunks.sort_unstable();
+    extracted.dirty_chunks.dedup();
+}
+
+fn sync_instance_colors(
+    mut extracted: ResMut<ExtractedInstanceColors>,
+    buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    render_queue: Res<RenderQueue>,
+) {
+    let Some(handle) = extracted.handle.clone() else {
+        return;
+    };
+    let Some(buffer) = buffers.get(&handle) else {
+        return;
+    };
+
     let buffer_len = (buffer.buffer.size() as usize) / std::mem::size_of::<[f32; 4]>();
-    let write_len = color_buffer.len.min(buffer_len);
-    if write_len == 0 {
+    let write_len = extracted.colors.len().min(buffer_len);
+    if write_len == 0 || extracted.dirty_chunks.is_empty() {
         return;
     }
 
-    render_queue.write_buffer(
-        &buffer.buffer,
-        0,
-        bytemuck::cast_slice(&staging[..write_len]),
-    );
+    let color_size = std::mem::size_of::<[f32; 4]>();
+    let dirty_chunks = std::mem::take(&mut extracted.dirty_chunks);
+    for chunk in dirty_chunks {
+        let start = chunk * INSTANCE_COLOR_CHUNK_LEN;
+        if start >= write_len {
+            continue;
+        }
+
+        let end = (start + INSTANCE_COLOR_CHUNK_LEN).min(write_len);
+        render_queue.write_buffer(
+            &buffer.buffer,
+            (start * color_size) as u64,
+            bytemuck::cast_slice(&extracted.colors[start..end]),
+        );
+    }
+}
+
+fn mark_dirty_slot(dirty_chunks: &mut Vec<usize>, slot: usize) {
+    dirty_chunks.push(slot / INSTANCE_COLOR_CHUNK_LEN);
+}
+
+fn mark_dirty_range(dirty_chunks: &mut Vec<usize>, start: usize, end: usize) {
+    if start >= end {
+        return;
+    }
+
+    let first = start / INSTANCE_COLOR_CHUNK_LEN;
+    let last = end.div_ceil(INSTANCE_COLOR_CHUNK_LEN);
+    dirty_chunks.extend(first..last);
 }
 
 pub(crate) fn run() {
@@ -288,6 +380,14 @@ pub(crate) fn run() {
             PostUpdate,
             scene::restart_visual_plans.after(BehaviorsSet::Advance),
         )
-        .add_systems(Update, behaviors::update_all_behaviors)
+        .add_systems(
+            Update,
+            (
+                behaviors::refresh_active_behaviors,
+                ApplyDeferred,
+                behaviors::update_active_behaviors,
+            )
+                .chain(),
+        )
         .run();
 }

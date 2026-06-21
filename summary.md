@@ -243,12 +243,15 @@ Build a separate versioned DTO if plans need persistence or network transport.
 Run the crate checks from the workspace root:
 
 ```text
-cargo fmt -- --check
-cargo fmt --manifest-path bevy_behaviors_derive/Cargo.toml -- --check
+cargo fmt -p bevy_behaviors -- --check
+cargo fmt --manifest-path bevy_behaviors/bevy_behaviors_derive/Cargo.toml -- --check
 cargo test -p bevy_behaviors --all-features
-cargo clippy -p bevy_behaviors --all-targets --all-features -- -D warnings
-cargo clippy --manifest-path bevy_behaviors_derive/Cargo.toml -- -D warnings
+cargo check -p bevy_behaviors --examples --all-features
+cargo check -p bevy_behaviors --benches --all-features
 cargo check -p bevy_behaviors --no-default-features --all-targets
+cargo clippy -p bevy_behaviors --all-targets --all-features -- -D warnings
+cargo clippy --manifest-path bevy_behaviors/bevy_behaviors_derive/Cargo.toml -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc -p bevy_behaviors --all-features --no-deps
 ```
 
 When changing orchestration or allocation behavior, also run:

@@ -356,6 +356,8 @@ impl From<BehaviorTransition> for BehaviorTransitionBatch {
 }
 
 impl Command for BehaviorTransitionBatch {
+    type Out = ();
+
     fn apply(self, world: &mut World) {
         let mut dirty_entities: SmallVec<[Entity; 16]> = SmallVec::new();
         let mut failures = SmallVec::<[(Entity, BehaviorError); 4]>::new();

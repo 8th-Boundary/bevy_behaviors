@@ -24,9 +24,9 @@ data, not a stable save or network format.
 
 | bevy_behaviors | Bevy |
 | --- | --- |
-| `0.1.x` | `0.18.x` |
+| `0.1.x` | `0.19.x` |
 
-The minimum supported Rust version is `1.89.0`.
+The minimum supported Rust version is `1.95.0`.
 
 ## Features
 
@@ -172,10 +172,10 @@ the component.
 ## Examples
 
 ```text
-cargo run --example minimal
-cargo run --example basic
-cargo run --example stress --release
-cargo bench --bench stress
+cargo run -p bevy_behaviors --example minimal
+cargo run -p bevy_behaviors --example basic
+cargo run -p bevy_behaviors --example stress --release
+cargo bench -p bevy_behaviors --bench stress
 ```
 
 `minimal` is headless. The `basic` and `stress` examples require a
@@ -183,13 +183,18 @@ graphics-capable environment.
 
 ## Development
 
+From the workspace root:
+
 ```text
-cargo fmt -- --check
-cargo fmt --manifest-path bevy_behaviors_derive/Cargo.toml -- --check
-cargo test --all-features
-cargo clippy --all-targets --all-features -- -D warnings
-cargo clippy --manifest-path bevy_behaviors_derive/Cargo.toml -- -D warnings
-cargo check --no-default-features --all-targets
+cargo fmt -p bevy_behaviors -- --check
+cargo fmt --manifest-path bevy_behaviors/bevy_behaviors_derive/Cargo.toml -- --check
+cargo test -p bevy_behaviors --all-features
+cargo check -p bevy_behaviors --examples --all-features
+cargo check -p bevy_behaviors --benches --all-features
+cargo check -p bevy_behaviors --no-default-features --all-targets
+cargo clippy -p bevy_behaviors --all-targets --all-features -- -D warnings
+cargo clippy --manifest-path bevy_behaviors/bevy_behaviors_derive/Cargo.toml -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc -p bevy_behaviors --all-features --no-deps
 ```
 
 Contribution guidance is in [CONTRIBUTING.md](CONTRIBUTING.md).

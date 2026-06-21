@@ -11,9 +11,7 @@ type Transitions = SmallVec<[BehaviorTransition; 16]>;
 
 fn flush_transitions(commands: &mut Commands<'_, '_>, transitions: &mut Transitions) {
     if !transitions.is_empty() {
-        commands.queue(BehaviorTransitionBatch::from_iter(std::mem::take(
-            transitions,
-        )));
+        commands.queue(BehaviorTransitionBatch::from_iter(transitions.drain(..)));
     }
 }
 
@@ -24,7 +22,7 @@ fn record_transition(
     from: BehaviorState,
     to: BehaviorState,
 ) {
-    if from != to {
+    if from != to && to.is_terminal() {
         transitions.push(BehaviorTransition::new(entity, type_id, from, to));
     }
 }
@@ -95,9 +93,9 @@ impl Scale {
 #[derive(Component, Clone, Debug, Behavior)]
 #[behavior_policy = "state_based"]
 pub(crate) struct Tint {
-    start: Color,
-    pub(crate) current: Color,
-    end: Color,
+    start: [f32; 4],
+    current: [f32; 4],
+    end: [f32; 4],
     speed: f32,
     #[behavior_state]
     state: BehaviorState,
@@ -106,13 +104,29 @@ pub(crate) struct Tint {
 impl Tint {
     pub(crate) fn new(start: Color, end: Color, speed: f32) -> Self {
         Self {
-            start,
-            current: start,
-            end,
+            start: color_to_linear_array(start),
+            current: color_to_linear_array(start),
+            end: color_to_linear_array(end),
             speed,
             state: BehaviorState::Inactive,
         }
     }
+
+    #[inline]
+    pub(crate) fn current_color(&self) -> Color {
+        linear_array_to_color(self.current)
+    }
+}
+
+#[inline]
+fn color_to_linear_array(color: Color) -> [f32; 4] {
+    let linear = color.to_linear();
+    [linear.red, linear.green, linear.blue, linear.alpha]
+}
+
+#[inline]
+fn linear_array_to_color(color: [f32; 4]) -> Color {
+    Color::linear_rgba(color[0], color[1], color[2], color[3])
 }
 
 pub(crate) fn translate_system(
@@ -235,28 +249,25 @@ pub(crate) fn tint_system(
             continue;
         }
 
-        let current = color.0.to_srgba();
-        let target = tint.end.to_srgba();
         let step = tint.speed.clamp(0.0, 1.0);
-        let next = Color::srgba(
-            current.red + (target.red - current.red) * step,
-            current.green + (target.green - current.green) * step,
-            current.blue + (target.blue - current.blue) * step,
-            current.alpha + (target.alpha - current.alpha) * step,
-        );
+        let next = [
+            tint.current[0] + (tint.end[0] - tint.current[0]) * step,
+            tint.current[1] + (tint.end[1] - tint.current[1]) * step,
+            tint.current[2] + (tint.end[2] - tint.current[2]) * step,
+            tint.current[3] + (tint.end[3] - tint.current[3]) * step,
+        ];
 
-        let next_srgba = next.to_srgba();
-        let error = (next_srgba.red - target.red).abs()
-            + (next_srgba.green - target.green).abs()
-            + (next_srgba.blue - target.blue).abs()
-            + (next_srgba.alpha - target.alpha).abs();
+        let error = (next[0] - tint.end[0]).abs()
+            + (next[1] - tint.end[1]).abs()
+            + (next[2] - tint.end[2]).abs()
+            + (next[3] - tint.end[3]).abs();
 
-        color.0 = next;
         tint.current = next;
+        color.0 = tint.current_color();
 
         if error <= EPSILON {
-            color.0 = tint.end;
             tint.current = tint.end;
+            color.0 = tint.current_color();
             tint.state = BehaviorState::Success;
         }
 

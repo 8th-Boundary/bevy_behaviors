@@ -307,7 +307,7 @@ fn phases_advance_in_order_across_updates() {
 }
 
 #[test]
-fn invalid_transition_fails_and_cleans_up_the_active_phase() {
+fn terminal_transition_from_running_completes_active_slot() {
     let mut app = App::new();
     app.add_plugins(BehaviorsPlugin);
     let entity = app
@@ -323,6 +323,38 @@ fn invalid_transition_fails_and_cleans_up_the_active_phase() {
             entity,
             TypeId::of::<EphemeralBehavior>(),
             BehaviorState::Running,
+            BehaviorState::Success,
+        )),
+        app.world_mut(),
+    );
+
+    app.update();
+
+    let entity_ref = app.world().entity(entity);
+    assert_eq!(
+        entity_ref.get::<Plan>().unwrap().state(),
+        PlanState::Success
+    );
+    assert!(!entity_ref.contains::<EphemeralBehavior>());
+}
+
+#[test]
+fn invalid_transition_fails_and_cleans_up_the_active_phase() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+    let entity = app
+        .world_mut()
+        .spawn(single_behavior_plan(&EphemeralBehavior::new(13)))
+        .id();
+
+    app.update();
+    assert!(app.world().entity(entity).contains::<EphemeralBehavior>());
+
+    Command::apply(
+        BehaviorTransitionBatch::from(BehaviorTransition::new(
+            entity,
+            TypeId::of::<EphemeralBehavior>(),
+            BehaviorState::Inactive,
             BehaviorState::Success,
         )),
         app.world_mut(),

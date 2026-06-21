@@ -414,7 +414,10 @@ impl Plan {
             return Ok(false);
         };
 
-        if previous != transition.from {
+        let compatible_active_source =
+            previous.is_active() && transition.from.is_active() && transition.to.is_terminal();
+
+        if previous != transition.from && !compatible_active_source {
             return Err(BehaviorError::BehaviorTransitionSourceMismatch {
                 expected: previous,
                 received: transition.from,
@@ -818,6 +821,8 @@ struct ApplyPhaseEnter {
 }
 
 impl Command for ApplyPhaseEnter {
+    type Out = ();
+
     fn apply(self, world: &mut World) {
         if world.get_entity(self.entity).is_err() {
             return;
@@ -906,6 +911,8 @@ struct ApplyPhaseExit {
 }
 
 impl Command for ApplyPhaseExit {
+    type Out = ();
+
     fn apply(self, world: &mut World) {
         if world.get_entity_mut(self.entity).is_err() {
             return;

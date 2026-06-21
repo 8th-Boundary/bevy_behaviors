@@ -7,20 +7,22 @@ Contributions and issue reports are welcome.
 Run the release checks from the repository root:
 
 ```text
-cargo fmt -- --check
-cargo fmt --manifest-path bevy_behaviors_derive/Cargo.toml -- --check
-cargo test --all-features
-cargo clippy --all-targets --all-features -- -D warnings
-cargo clippy --manifest-path bevy_behaviors_derive/Cargo.toml -- -D warnings
-cargo check --no-default-features --all-targets
-RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps
+cargo fmt -p bevy_behaviors -- --check
+cargo fmt --manifest-path bevy_behaviors/bevy_behaviors_derive/Cargo.toml -- --check
+cargo test -p bevy_behaviors --all-features
+cargo check -p bevy_behaviors --examples --all-features
+cargo check -p bevy_behaviors --benches --all-features
+cargo check -p bevy_behaviors --no-default-features --all-targets
+cargo clippy -p bevy_behaviors --all-targets --all-features -- -D warnings
+cargo clippy --manifest-path bevy_behaviors/bevy_behaviors_derive/Cargo.toml -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc -p bevy_behaviors --all-features --no-deps
 ```
 
 Changes to runtime orchestration, allocation behavior, or packed data layout
 should also run the relevant Criterion benchmarks:
 
 ```text
-cargo bench --bench stress
+cargo bench -p bevy_behaviors --bench stress
 ```
 
 ## Design Expectations

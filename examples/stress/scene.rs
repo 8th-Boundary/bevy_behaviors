@@ -2,13 +2,14 @@
 
 use bevy::{
     camera_controller::free_camera::FreeCamera,
+    material::OpaqueRendererMethod,
     mesh::MeshTag,
-    pbr::{ExtendedMaterial, MaterialExtension, OpaqueRendererMethod},
+    pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     reflect::TypePath,
     render::{
         render_resource::{AsBindGroup, BufferUsages},
-        storage::ShaderStorageBuffer,
+        storage::ShaderBuffer,
     },
     shader::ShaderRef,
 };
@@ -85,13 +86,13 @@ impl VisualPopulation {
 
 #[derive(Resource, Debug)]
 pub(crate) struct InstanceColorBuffer {
-    pub(crate) handle: Handle<ShaderStorageBuffer>,
+    pub(crate) handle: Handle<ShaderBuffer>,
     pub(crate) len: usize,
     pub(crate) capacity: usize,
 }
 
 impl InstanceColorBuffer {
-    pub(crate) fn new(handle: Handle<ShaderStorageBuffer>, len: usize, capacity: usize) -> Self {
+    pub(crate) fn new(handle: Handle<ShaderBuffer>, len: usize, capacity: usize) -> Self {
         Self {
             handle,
             len,
@@ -128,7 +129,7 @@ pub(crate) type VisualMaterial = ExtendedMaterial<StandardMaterial, InstanceColo
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
 pub(crate) struct InstanceColorExtension {
     #[storage(100, read_only)]
-    colors: Handle<ShaderStorageBuffer>,
+    colors: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for InstanceColorExtension {
@@ -250,7 +251,7 @@ pub(crate) fn setup_scene(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut visual_materials: ResMut<Assets<VisualMaterial>>,
-    mut color_buffers: ResMut<Assets<ShaderStorageBuffer>>,
+    mut color_buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     if let Err(error) = setup_scene_impl(
         &mut commands,
@@ -270,7 +271,7 @@ fn setup_scene_impl(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     visual_materials: &mut Assets<VisualMaterial>,
-    color_buffers: &mut Assets<ShaderStorageBuffer>,
+    color_buffers: &mut Assets<ShaderBuffer>,
 ) -> Result<(), BehaviorError> {
     let PreparedVisualScene {
         layout,
@@ -304,13 +305,14 @@ fn setup_scene_impl(
             run_speed: 150.0,
             scroll_factor: 0.1,
             friction: 25.0,
+            ..default()
         },
     ));
 
     commands.spawn((
         DirectionalLight {
             illuminance: 16_000.0,
-            shadows_enabled: false,
+            shadow_maps_enabled: false,
             ..default()
         },
         Transform::from_xyz(-90.0, 110.0, 35.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -336,7 +338,7 @@ fn prepare_visual_scene(
     entity_count: usize,
     meshes: &mut Assets<Mesh>,
     visual_materials: &mut Assets<VisualMaterial>,
-    color_buffers: &mut Assets<ShaderStorageBuffer>,
+    color_buffers: &mut Assets<ShaderBuffer>,
 ) -> Result<PreparedVisualScene, BehaviorError> {
     let cube_mesh = meshes.add(Cuboid::new(0.78, 0.78, 0.78));
     let (columns, rows) = grid_dimensions(entity_count);
@@ -354,7 +356,7 @@ fn prepare_visual_scene(
 
     let mut bundles = Vec::with_capacity(entity_count);
     let mut colors = vec![[0.0, 0.0, 0.0, 1.0]; entity_count];
-    let mut color_buffer = ShaderStorageBuffer::from(vec![[0.0, 0.0, 0.0, 1.0]; entity_count]);
+    let mut color_buffer = ShaderBuffer::from(vec![[0.0, 0.0, 0.0, 1.0]; entity_count]);
     color_buffer.buffer_description.usage |= BufferUsages::COPY_DST;
     let color_buffer_handle = color_buffers.add(color_buffer);
     let visual_material = visual_materials.add(ExtendedMaterial {
@@ -387,7 +389,7 @@ fn prepare_visual_scene(
         )?);
     }
 
-    if let Some(buffer) = color_buffers.get_mut(&color_buffer_handle) {
+    if let Some(mut buffer) = color_buffers.get_mut(&color_buffer_handle) {
         buffer.set_data(colors);
     }
 
@@ -615,7 +617,9 @@ fn fill_visual_phase_entries(
     ];
     rng.shuffle(&mut kinds);
 
-    let count = 2 + rng.next_usize(3);
+    let phase_origin = state.translation;
+    let movement_target = random_visual_target(entity_index, phase_index, phase_origin, &mut rng);
+    let count = 1 + rng.next_usize(kinds.len());
 
     for (slot, kind) in kinds.into_iter().take(count).enumerate() {
         entries.push(match kind {
@@ -625,14 +629,22 @@ fn fill_visual_phase_entries(
                     phase_index,
                     slot,
                     state.translation,
+                    movement_target,
                     &mut rng,
                 );
                 state.translation = next;
                 VisualEntry::Translate(entry)
             }
             VisualKind::Rotate => {
-                let (entry, next) =
-                    make_visual_rotate(entity_index, phase_index, slot, state.rotation, &mut rng);
+                let (entry, next) = make_visual_rotate(
+                    entity_index,
+                    phase_index,
+                    slot,
+                    phase_origin,
+                    movement_target,
+                    state.rotation,
+                    &mut rng,
+                );
                 state.rotation = next;
                 VisualEntry::Rotate(entry)
             }
@@ -725,30 +737,33 @@ fn make_visual_translate(
     phase_index: usize,
     slot: usize,
     start: Vec3,
+    end: Vec3,
     rng: &mut SplitMix64,
 ) -> (Translate, Vec3) {
-    let direction = random_direction(rng);
-    let distance = rng.next_f32(0.75, 3.75)
-        + (entity_index % 11) as f32 * 0.04
-        + phase_index as f32 * 0.08
-        + slot as f32 * 0.06;
-    let end = start + direction * distance;
-    (Translate::new(start, end, rng.next_f32(0.55, 1.35)), end)
+    let speed = rng.next_f32(0.95, 2.15)
+        + (entity_index % 5) as f32 * 0.03
+        + phase_index as f32 * 0.04
+        + slot as f32 * 0.02;
+    (Translate::new(start, end, speed), end)
 }
 
 fn make_visual_rotate(
     entity_index: usize,
     phase_index: usize,
     slot: usize,
+    origin: Vec3,
+    target: Vec3,
     start: Quat,
     rng: &mut SplitMix64,
 ) -> (Rotate, Quat) {
-    let angle = rng.next_f32(25.0, 120.0)
-        + (entity_index % 9) as f32 * 0.75
-        + phase_index as f32 * 0.50
-        + slot as f32 * 0.35;
-    let end = start * Quat::from_rotation_y(angle.to_radians());
-    (Rotate::new(start, end, rng.next_f32(3.0, 9.0)), end)
+    let end = rotation_towards_point(origin, target, start)
+        * Quat::from_rotation_x(rng.next_f32(-14.0, 14.0).to_radians())
+        * Quat::from_rotation_z(rng.next_f32(-14.0, 14.0).to_radians());
+    let speed = rng.next_f32(8.0, 22.0)
+        + (entity_index % 9) as f32 * 0.25
+        + phase_index as f32 * 0.20
+        + slot as f32 * 0.15;
+    (Rotate::new(start, end, speed), end)
 }
 
 fn make_visual_scale(
@@ -758,15 +773,18 @@ fn make_visual_scale(
     start: Vec3,
     rng: &mut SplitMix64,
 ) -> (Scale, Vec3) {
-    let x_factor = 1.0 + signed_offset(rng, 0.04, 0.07);
-    let y_factor = 1.0 + signed_offset(rng, 0.04, 0.07);
-    let z_factor = 1.0 + signed_offset(rng, 0.04, 0.07);
+    let x_factor = 1.0 + signed_offset(rng, 0.10, 0.22);
+    let y_factor = 1.0 + signed_offset(rng, 0.10, 0.22);
+    let z_factor = 1.0 + signed_offset(rng, 0.10, 0.22);
     let target = Vec3::new(
-        (start.x * x_factor).max(0.2),
-        (start.y * y_factor).max(0.2),
-        (start.z * z_factor).max(0.2),
+        (start.x * x_factor).clamp(0.45, 1.85),
+        (start.y * y_factor).clamp(0.45, 1.85),
+        (start.z * z_factor).clamp(0.45, 1.85),
     );
-    (Scale::new(start, target, rng.next_f32(0.01, 0.025)), target)
+    (
+        Scale::new(start, target, rng.next_f32(0.035, 0.085)),
+        target,
+    )
 }
 
 fn make_visual_tint(
@@ -777,24 +795,35 @@ fn make_visual_tint(
     base_color: Color,
     rng: &mut SplitMix64,
 ) -> (Tint, Color) {
-    let current = start.to_srgba();
     let base = base_color.to_srgba();
-    let accent = Color::srgba(
-        (base.red + rng.next_f32(-0.32, 0.32) + (entity_index % 7) as f32 * 0.004)
-            .clamp(0.05, 0.95),
-        (base.green + rng.next_f32(-0.32, 0.32) + phase_index as f32 * 0.003).clamp(0.05, 0.95),
-        (base.blue + rng.next_f32(-0.32, 0.32) + slot as f32 * 0.004).clamp(0.05, 0.95),
+    let random = Color::srgba(
+        rng.next_f32(0.08, 1.00),
+        rng.next_f32(0.08, 1.00),
+        rng.next_f32(0.08, 1.00),
         1.0,
     )
     .to_srgba();
-    let mix = rng.next_f32(0.25, 0.70);
+    let random_mix = rng.next_f32(0.55, 0.92);
+    let base_mix = 1.0 - random_mix;
     let end = Color::srgba(
-        (current.red + (accent.red - current.red) * mix).clamp(0.05, 0.95),
-        (current.green + (accent.green - current.green) * mix).clamp(0.05, 0.95),
-        (current.blue + (accent.blue - current.blue) * mix).clamp(0.05, 0.95),
+        (base.red * base_mix
+            + random.red * random_mix
+            + rng.next_f32(-0.06, 0.06)
+            + (entity_index % 7) as f32 * 0.003)
+            .clamp(0.06, 0.98),
+        (base.green * base_mix
+            + random.green * random_mix
+            + rng.next_f32(-0.06, 0.06)
+            + phase_index as f32 * 0.003)
+            .clamp(0.06, 0.98),
+        (base.blue * base_mix
+            + random.blue * random_mix
+            + rng.next_f32(-0.06, 0.06)
+            + slot as f32 * 0.004)
+            .clamp(0.06, 0.98),
         1.0,
     );
-    (Tint::new(start, end, rng.next_f32(0.45, 1.00)), end)
+    (Tint::new(start, end, rng.next_f32(0.18, 0.42)), end)
 }
 
 fn make_bench_translate(
@@ -896,6 +925,29 @@ fn seed_for(entity_index: usize, phase_index: usize, generation: u64) -> u64 {
         ^ ((phase_index as u64 + 1) << 1)
         ^ generation.wrapping_mul(0x9E3779B97F4A7C15)
         ^ 0xD1B54A32D192ED03
+}
+
+fn random_visual_target(
+    entity_index: usize,
+    phase_index: usize,
+    start: Vec3,
+    rng: &mut SplitMix64,
+) -> Vec3 {
+    let distance =
+        rng.next_f32(4.0, 10.5) + (entity_index % 13) as f32 * 0.08 + phase_index as f32 * 0.22;
+
+    start + random_direction(rng) * distance
+}
+
+fn rotation_towards_point(origin: Vec3, target: Vec3, fallback: Quat) -> Quat {
+    let offset = target - origin;
+    let horizontal = Vec2::new(offset.x, offset.z);
+
+    if horizontal.length_squared() <= 0.0001 {
+        return fallback;
+    }
+
+    Quat::from_rotation_y(horizontal.x.atan2(horizontal.y))
 }
 
 fn random_direction(rng: &mut SplitMix64) -> Vec3 {
@@ -1024,9 +1076,14 @@ pub(crate) fn add_visual_entities(world: &mut World, amount: usize) {
 }
 
 fn ensure_visual_color_capacity(world: &mut World, min_capacity: usize) {
-    let (handle, current_capacity) = {
+    let (handle, current_capacity, visual_material) = {
         let color_buffer = world.resource::<InstanceColorBuffer>();
-        (color_buffer.handle.clone(), color_buffer.capacity)
+        let spawn_assets = world.resource::<VisualSpawnAssets>();
+        (
+            color_buffer.handle.clone(),
+            color_buffer.capacity,
+            spawn_assets.visual_material.clone(),
+        )
     };
 
     if min_capacity <= current_capacity {
@@ -1035,10 +1092,17 @@ fn ensure_visual_color_capacity(world: &mut World, min_capacity: usize) {
 
     let next_capacity = min_capacity.next_power_of_two();
     {
-        let mut buffers = world.resource_mut::<Assets<ShaderStorageBuffer>>();
-        if let Some(buffer) = buffers.get_mut(&handle) {
+        let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
+        if let Some(mut buffer) = buffers.get_mut(&handle) {
             buffer.set_data(vec![[0.0, 0.0, 0.0, 1.0]; next_capacity]);
-        }
+        };
+    }
+
+    {
+        let mut materials = world.resource_mut::<Assets<VisualMaterial>>();
+        if let Some(mut material) = materials.get_mut(&visual_material) {
+            material.extension.colors = handle;
+        };
     }
 
     world.resource_mut::<InstanceColorBuffer>().capacity = next_capacity;
@@ -1112,7 +1176,7 @@ pub(crate) fn restart_visual_plans(
             transform.translation,
             transform.rotation,
             transform.scale,
-            tint.current,
+            tint.current_color(),
         );
 
         match build_visual_plan(entity_index, state, base_color, generation.0) {
