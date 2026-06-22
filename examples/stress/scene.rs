@@ -14,12 +14,23 @@ use bevy::{
     shader::ShaderRef,
 };
 use bevy_behaviors::prelude::*;
-use smallvec::SmallVec;
 
 use super::behaviors::{Rotate, Scale, Tint, Translate};
 use super::config::BenchConfig;
-use super::stats::BenchStats;
 use super::util::SplitMix64;
+
+#[path = "scene/bench.rs"]
+mod bench;
+#[path = "scene/visual_plan.rs"]
+mod visual_plan;
+
+#[allow(unused_imports)]
+pub(crate) use bench::{
+    prepare_bench_setup, prepare_preloaded_bench_setup, restart_looping_plans, setup_bench,
+    setup_bench_preloaded, setup_bench_world, setup_bench_world_preloaded, BenchColor, BenchEntity,
+    BenchPosition, BenchRotation, BenchScale, PreparedBenchSetup, PreparedPreloadedBenchSetup,
+};
+use visual_plan::{build_visual_plan, VisualPhaseState};
 
 pub(crate) const VISUAL_ENTITY_COUNT: usize = 10_000;
 const INSTANCE_COLOR_SHADER: &str = "embedded://stress/shaders/instance_color.wgsl";
@@ -104,26 +115,6 @@ impl InstanceColorBuffer {
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub(crate) struct VisualSpawnSequence(pub u64);
 
-#[derive(Clone, Copy, Debug)]
-struct VisualPhaseState {
-    translation: Vec3,
-    rotation: Quat,
-    scale: Vec3,
-    tint: Color,
-}
-
-impl VisualPhaseState {
-    #[inline]
-    fn new(translation: Vec3, rotation: Quat, scale: Vec3, tint: Color) -> Self {
-        Self {
-            translation,
-            rotation,
-            scale,
-            tint,
-        }
-    }
-}
-
 pub(crate) type VisualMaterial = ExtendedMaterial<StandardMaterial, InstanceColorExtension>;
 
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
@@ -146,53 +137,6 @@ impl MaterialExtension for InstanceColorExtension {
     }
 }
 
-#[derive(Component)]
-pub(crate) struct BenchEntity;
-
-#[derive(Component, Clone, Debug)]
-pub(crate) struct BenchPosition(pub Vec3);
-
-#[derive(Component, Clone, Debug)]
-pub(crate) struct BenchRotation(pub Quat);
-
-#[derive(Component, Clone, Debug)]
-pub(crate) struct BenchScale(pub Vec3);
-
-#[derive(Component, Clone, Debug)]
-pub(crate) struct BenchColor(pub Color);
-
-#[derive(Clone, Copy)]
-enum VisualKind {
-    Translate,
-    Rotate,
-    Scale,
-    Tint,
-}
-
-#[derive(Clone)]
-enum VisualEntry {
-    Translate(Translate),
-    Rotate(Rotate),
-    Scale(Scale),
-    Tint(Tint),
-}
-
-#[derive(Clone, Copy)]
-enum BenchKind {
-    Translate,
-    Rotate,
-    Scale,
-    Tint,
-}
-
-#[derive(Clone)]
-enum BenchEntry {
-    Translate(Translate),
-    Rotate(Rotate),
-    Scale(Scale),
-    Tint(Tint),
-}
-
 type VisualBundle = (
     Name,
     DemoCube,
@@ -208,41 +152,11 @@ type VisualBundle = (
     Plan,
 );
 
-type BenchBundle = (
-    BenchEntity,
-    BenchPosition,
-    BenchRotation,
-    BenchScale,
-    BenchColor,
-    Plan,
-);
-
-type PreloadedBenchBundle = (
-    BenchEntity,
-    BenchPosition,
-    BenchRotation,
-    BenchScale,
-    BenchColor,
-    Translate,
-    Rotate,
-    Scale,
-    Tint,
-    Plan,
-);
-
 struct PreparedVisualScene {
     layout: VisualLayout,
     color_buffer: InstanceColorBuffer,
     spawn_assets: VisualSpawnAssets,
     bundles: Vec<VisualBundle>,
-}
-
-pub(crate) struct PreparedBenchSetup {
-    pub(crate) bundles: Vec<BenchBundle>,
-}
-
-pub(crate) struct PreparedPreloadedBenchSetup {
-    pub(crate) bundles: Vec<PreloadedBenchBundle>,
 }
 
 pub(crate) fn setup_scene(
@@ -401,321 +315,6 @@ fn prepare_visual_scene(
     })
 }
 
-#[allow(dead_code)]
-pub(crate) fn setup_bench(mut commands: Commands, config: Res<BenchConfig>) {
-    if let Err(error) = setup_bench_impl(&mut commands, &config, true) {
-        panic!("failed to seed behaviors stress bench: {error}");
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) fn setup_bench_world(world: &mut World) {
-    let config = *world.resource::<BenchConfig>();
-    let PreparedBenchSetup { bundles } = match prepare_bench_setup(&config) {
-        Ok(setup) => setup,
-        Err(error) => panic!("failed to seed behaviors stress bench: {error}"),
-    };
-
-    world.spawn_batch(bundles);
-    println!("spawned {} benchmark entities", config.entities);
-}
-
-#[allow(dead_code)]
-pub(crate) fn setup_bench_preloaded(mut commands: Commands, config: Res<BenchConfig>) {
-    if let Err(error) = setup_bench_preloaded_impl(&mut commands, &config, true) {
-        panic!("failed to seed behaviors stress bench: {error}");
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) fn setup_bench_world_preloaded(world: &mut World) {
-    let config = *world.resource::<BenchConfig>();
-    let PreparedPreloadedBenchSetup { bundles } = match prepare_preloaded_bench_setup(&config) {
-        Ok(setup) => setup,
-        Err(error) => panic!("failed to seed preloaded behaviors stress bench: {error}"),
-    };
-
-    world.spawn_batch(bundles);
-    println!("spawned {} preloaded benchmark entities", config.entities);
-}
-
-fn setup_bench_impl(
-    commands: &mut Commands,
-    config: &BenchConfig,
-    log: bool,
-) -> Result<(), BehaviorError> {
-    let PreparedBenchSetup { bundles } = prepare_bench_setup(config)?;
-    commands.spawn_batch(bundles);
-
-    if log {
-        println!("spawned {} benchmark entities", config.entities);
-    }
-
-    Ok(())
-}
-
-fn setup_bench_preloaded_impl(
-    commands: &mut Commands,
-    config: &BenchConfig,
-    log: bool,
-) -> Result<(), BehaviorError> {
-    let PreparedPreloadedBenchSetup { bundles } = prepare_preloaded_bench_setup(config)?;
-    commands.spawn_batch(bundles);
-
-    if log {
-        println!("spawned {} preloaded benchmark entities", config.entities);
-    }
-
-    Ok(())
-}
-
-pub(crate) fn prepare_bench_setup(
-    config: &BenchConfig,
-) -> Result<PreparedBenchSetup, BehaviorError> {
-    let mut bundles = Vec::with_capacity(config.entities);
-
-    for entity_index in 0..config.entities {
-        let plan = build_bench_plan(entity_index, config)?;
-        bundles.push((
-            BenchEntity,
-            BenchPosition(Vec3::ZERO),
-            BenchRotation(Quat::IDENTITY),
-            BenchScale(Vec3::splat(1.0)),
-            BenchColor(Color::WHITE),
-            plan,
-        ));
-    }
-
-    Ok(PreparedBenchSetup { bundles })
-}
-
-pub(crate) fn prepare_preloaded_bench_setup(
-    config: &BenchConfig,
-) -> Result<PreparedPreloadedBenchSetup, BehaviorError> {
-    let mut bundles = Vec::with_capacity(config.entities);
-
-    for entity_index in 0..config.entities {
-        let plan = build_bench_plan(entity_index, config)?;
-        let position = BenchPosition(Vec3::ZERO);
-        let rotation = BenchRotation(Quat::IDENTITY);
-        let scale = BenchScale(Vec3::splat(1.0));
-        let color = BenchColor(Color::WHITE);
-
-        bundles.push((
-            BenchEntity,
-            position,
-            rotation,
-            scale,
-            color,
-            inactive_translate(Vec3::ZERO),
-            inactive_rotate(),
-            inactive_scale(),
-            inactive_tint(Color::WHITE),
-            plan,
-        ));
-    }
-
-    Ok(PreparedPreloadedBenchSetup { bundles })
-}
-
-fn build_visual_plan(
-    entity_index: usize,
-    mut state: VisualPhaseState,
-    base_color: Color,
-    generation: u64,
-) -> Result<Plan, BehaviorError> {
-    let mut rng = SplitMix64::new(seed_for(entity_index, 0, generation));
-    let phase_count = 4 + rng.next_usize(3);
-    let mut builder = PlanBuilder::new()
-        .with_phase_capacity(phase_count)
-        .with_behavior_capacity(phase_count * 4)
-        .with_data_capacity(phase_count * 256);
-    let mut phase_entries = SmallVec::<[VisualEntry; 4]>::new();
-
-    for phase_index in 0..phase_count {
-        fill_visual_phase_entries(
-            &mut phase_entries,
-            entity_index,
-            phase_index,
-            &mut state,
-            base_color,
-            generation,
-        );
-
-        builder.begin_phase()?;
-        for entry in phase_entries.drain(..) {
-            match entry {
-                VisualEntry::Translate(value) => {
-                    builder.push_behavior(&value)?;
-                }
-                VisualEntry::Rotate(value) => {
-                    builder.push_behavior(&value)?;
-                }
-                VisualEntry::Scale(value) => {
-                    builder.push_behavior(&value)?;
-                }
-                VisualEntry::Tint(value) => {
-                    builder.push_behavior(&value)?;
-                }
-            }
-        }
-        builder.end_phase()?;
-    }
-
-    builder.build()
-}
-
-fn build_bench_plan(entity_index: usize, config: &BenchConfig) -> Result<Plan, BehaviorError> {
-    let mut builder = PlanBuilder::new()
-        .with_phase_capacity(config.phases)
-        .with_behavior_capacity(config.phases * 4)
-        .with_data_capacity(config.phases * 128);
-    let mut phase_entries = SmallVec::<[BenchEntry; 4]>::new();
-
-    for phase_index in 0..config.phases {
-        fill_bench_phase_entries(&mut phase_entries, entity_index, phase_index, config);
-
-        builder.begin_phase()?;
-        for entry in phase_entries.drain(..) {
-            match entry {
-                BenchEntry::Translate(value) => {
-                    builder.push_behavior(&value)?;
-                }
-                BenchEntry::Rotate(value) => {
-                    builder.push_behavior(&value)?;
-                }
-                BenchEntry::Scale(value) => {
-                    builder.push_behavior(&value)?;
-                }
-                BenchEntry::Tint(value) => {
-                    builder.push_behavior(&value)?;
-                }
-            }
-        }
-        builder.end_phase()?;
-    }
-
-    builder.build()
-}
-
-fn fill_visual_phase_entries(
-    entries: &mut SmallVec<[VisualEntry; 4]>,
-    entity_index: usize,
-    phase_index: usize,
-    state: &mut VisualPhaseState,
-    base_color: Color,
-    generation: u64,
-) {
-    entries.clear();
-
-    let mut rng = SplitMix64::new(seed_for(entity_index, phase_index, generation));
-    let mut kinds = [
-        VisualKind::Translate,
-        VisualKind::Rotate,
-        VisualKind::Scale,
-        VisualKind::Tint,
-    ];
-    rng.shuffle(&mut kinds);
-
-    let phase_origin = state.translation;
-    let movement_target = random_visual_target(entity_index, phase_index, phase_origin, &mut rng);
-    let count = 1 + rng.next_usize(kinds.len());
-
-    for (slot, kind) in kinds.into_iter().take(count).enumerate() {
-        entries.push(match kind {
-            VisualKind::Translate => {
-                let (entry, next) = make_visual_translate(
-                    entity_index,
-                    phase_index,
-                    slot,
-                    state.translation,
-                    movement_target,
-                    &mut rng,
-                );
-                state.translation = next;
-                VisualEntry::Translate(entry)
-            }
-            VisualKind::Rotate => {
-                let (entry, next) = make_visual_rotate(
-                    entity_index,
-                    phase_index,
-                    slot,
-                    phase_origin,
-                    movement_target,
-                    state.rotation,
-                    &mut rng,
-                );
-                state.rotation = next;
-                VisualEntry::Rotate(entry)
-            }
-            VisualKind::Scale => {
-                let (entry, next) =
-                    make_visual_scale(entity_index, phase_index, slot, state.scale, &mut rng);
-                state.scale = next;
-                VisualEntry::Scale(entry)
-            }
-            VisualKind::Tint => {
-                let (entry, next) = make_visual_tint(
-                    entity_index,
-                    phase_index,
-                    slot,
-                    state.tint,
-                    base_color,
-                    &mut rng,
-                );
-                state.tint = next;
-                VisualEntry::Tint(entry)
-            }
-        });
-    }
-}
-
-fn fill_bench_phase_entries(
-    entries: &mut SmallVec<[BenchEntry; 4]>,
-    entity_index: usize,
-    phase_index: usize,
-    config: &BenchConfig,
-) {
-    entries.clear();
-
-    let mut rng = SplitMix64::new(seed_for(entity_index, phase_index, 0));
-    let mut kinds = [
-        BenchKind::Translate,
-        BenchKind::Rotate,
-        BenchKind::Scale,
-        BenchKind::Tint,
-    ];
-    rng.shuffle(&mut kinds);
-
-    let span = config.max_behaviors.saturating_sub(config.min_behaviors);
-    let count = if span == 0 {
-        config.min_behaviors
-    } else {
-        config.min_behaviors + rng.next_usize(span + 1)
-    }
-    .min(kinds.len());
-
-    for (slot, kind) in kinds.into_iter().take(count).enumerate() {
-        entries.push(match kind {
-            BenchKind::Translate => BenchEntry::Translate(make_bench_translate(
-                entity_index,
-                phase_index,
-                slot,
-                &mut rng,
-            )),
-            BenchKind::Rotate => {
-                BenchEntry::Rotate(make_bench_rotate(entity_index, phase_index, slot, &mut rng))
-            }
-            BenchKind::Scale => {
-                BenchEntry::Scale(make_bench_scale(entity_index, phase_index, slot, &mut rng))
-            }
-            BenchKind::Tint => {
-                BenchEntry::Tint(make_bench_tint(entity_index, phase_index, slot, &mut rng))
-            }
-        });
-    }
-}
-
 fn inactive_translate(start: Vec3) -> Translate {
     Translate::new(start, start, 0.0)
 }
@@ -730,173 +329,6 @@ fn inactive_scale() -> Scale {
 
 fn inactive_tint(start: Color) -> Tint {
     Tint::new(start, start, 0.0)
-}
-
-fn make_visual_translate(
-    entity_index: usize,
-    phase_index: usize,
-    slot: usize,
-    start: Vec3,
-    end: Vec3,
-    rng: &mut SplitMix64,
-) -> (Translate, Vec3) {
-    let speed = rng.next_f32(0.95, 2.15)
-        + (entity_index % 5) as f32 * 0.03
-        + phase_index as f32 * 0.04
-        + slot as f32 * 0.02;
-    (Translate::new(start, end, speed), end)
-}
-
-fn make_visual_rotate(
-    entity_index: usize,
-    phase_index: usize,
-    slot: usize,
-    origin: Vec3,
-    target: Vec3,
-    start: Quat,
-    rng: &mut SplitMix64,
-) -> (Rotate, Quat) {
-    let end = rotation_towards_point(origin, target, start)
-        * Quat::from_rotation_x(rng.next_f32(-14.0, 14.0).to_radians())
-        * Quat::from_rotation_z(rng.next_f32(-14.0, 14.0).to_radians());
-    let speed = rng.next_f32(8.0, 22.0)
-        + (entity_index % 9) as f32 * 0.25
-        + phase_index as f32 * 0.20
-        + slot as f32 * 0.15;
-    (Rotate::new(start, end, speed), end)
-}
-
-fn make_visual_scale(
-    _entity_index: usize,
-    _phase_index: usize,
-    _slot: usize,
-    start: Vec3,
-    rng: &mut SplitMix64,
-) -> (Scale, Vec3) {
-    let x_factor = 1.0 + signed_offset(rng, 0.10, 0.22);
-    let y_factor = 1.0 + signed_offset(rng, 0.10, 0.22);
-    let z_factor = 1.0 + signed_offset(rng, 0.10, 0.22);
-    let target = Vec3::new(
-        (start.x * x_factor).clamp(0.45, 1.85),
-        (start.y * y_factor).clamp(0.45, 1.85),
-        (start.z * z_factor).clamp(0.45, 1.85),
-    );
-    (
-        Scale::new(start, target, rng.next_f32(0.035, 0.085)),
-        target,
-    )
-}
-
-fn make_visual_tint(
-    entity_index: usize,
-    phase_index: usize,
-    slot: usize,
-    start: Color,
-    base_color: Color,
-    rng: &mut SplitMix64,
-) -> (Tint, Color) {
-    let base = base_color.to_srgba();
-    let random = Color::srgba(
-        rng.next_f32(0.08, 1.00),
-        rng.next_f32(0.08, 1.00),
-        rng.next_f32(0.08, 1.00),
-        1.0,
-    )
-    .to_srgba();
-    let random_mix = rng.next_f32(0.55, 0.92);
-    let base_mix = 1.0 - random_mix;
-    let end = Color::srgba(
-        (base.red * base_mix
-            + random.red * random_mix
-            + rng.next_f32(-0.06, 0.06)
-            + (entity_index % 7) as f32 * 0.003)
-            .clamp(0.06, 0.98),
-        (base.green * base_mix
-            + random.green * random_mix
-            + rng.next_f32(-0.06, 0.06)
-            + phase_index as f32 * 0.003)
-            .clamp(0.06, 0.98),
-        (base.blue * base_mix
-            + random.blue * random_mix
-            + rng.next_f32(-0.06, 0.06)
-            + slot as f32 * 0.004)
-            .clamp(0.06, 0.98),
-        1.0,
-    );
-    (Tint::new(start, end, rng.next_f32(0.18, 0.42)), end)
-}
-
-fn make_bench_translate(
-    entity_index: usize,
-    phase_index: usize,
-    _slot: usize,
-    rng: &mut SplitMix64,
-) -> Translate {
-    let base = Vec3::new(
-        entity_index as f32 * 0.015 + phase_index as f32 * 0.10,
-        0.0,
-        (entity_index % 17) as f32 * 0.03,
-    );
-    let delta = Vec3::new(rng.next_f32(-1.2, 1.4), 0.0, rng.next_f32(-1.0, 1.0));
-    Translate::new(
-        base,
-        Vec3::new(base.x + delta.x, base.y + delta.y, base.z + delta.z),
-        rng.next_f32(0.04, 0.12),
-    )
-}
-
-fn make_bench_rotate(
-    entity_index: usize,
-    phase_index: usize,
-    slot: usize,
-    rng: &mut SplitMix64,
-) -> Rotate {
-    let start_yaw = entity_index as f32 * 2.5 + phase_index as f32 * 9.0 + slot as f32 * 17.5;
-    let delta_yaw = rng.next_f32(40.0, 180.0);
-    Rotate::new(
-        Quat::from_rotation_y(start_yaw.to_radians()),
-        Quat::from_rotation_y((start_yaw + delta_yaw).to_radians()),
-        rng.next_f32(4.0, 12.0),
-    )
-}
-
-fn make_bench_scale(
-    entity_index: usize,
-    phase_index: usize,
-    slot: usize,
-    rng: &mut SplitMix64,
-) -> Scale {
-    let base = Vec3::splat(1.0 + (entity_index % 11) as f32 * 0.02 + phase_index as f32 * 0.01);
-    let delta = Vec3::new(
-        rng.next_f32(-0.20, 0.30) + slot as f32 * 0.03,
-        rng.next_f32(-0.20, 0.30),
-        rng.next_f32(-0.20, 0.30),
-    );
-    let end = Vec3::new(base.x + delta.x, base.y + delta.y, base.z + delta.z);
-    let end = Vec3::new(end.x.max(0.2), end.y.max(0.2), end.z.max(0.2));
-    Scale::new(base, end, rng.next_f32(0.01, 0.05))
-}
-
-fn make_bench_tint(
-    entity_index: usize,
-    phase_index: usize,
-    slot: usize,
-    rng: &mut SplitMix64,
-) -> Tint {
-    let warm = (entity_index as f32 * 0.013 + phase_index as f32 * 0.05 + slot as f32 * 0.09)
-        .sin()
-        .abs();
-    let start = Color::srgb(
-        0.15 + warm * 0.55,
-        0.20 + rng.next_f32(0.0, 0.6),
-        0.25 + rng.next_f32(0.0, 0.6),
-    );
-    let end = Color::srgb(
-        rng.next_f32(0.1, 1.0),
-        rng.next_f32(0.1, 1.0),
-        rng.next_f32(0.1, 1.0),
-    );
-    Tint::new(start, end, rng.next_f32(0.08, 0.25))
 }
 
 fn palette_color(entity_index: usize, row: usize, col: usize) -> Color {
@@ -925,48 +357,6 @@ fn seed_for(entity_index: usize, phase_index: usize, generation: u64) -> u64 {
         ^ ((phase_index as u64 + 1) << 1)
         ^ generation.wrapping_mul(0x9E3779B97F4A7C15)
         ^ 0xD1B54A32D192ED03
-}
-
-fn random_visual_target(
-    entity_index: usize,
-    phase_index: usize,
-    start: Vec3,
-    rng: &mut SplitMix64,
-) -> Vec3 {
-    let distance =
-        rng.next_f32(4.0, 10.5) + (entity_index % 13) as f32 * 0.08 + phase_index as f32 * 0.22;
-
-    start + random_direction(rng) * distance
-}
-
-fn rotation_towards_point(origin: Vec3, target: Vec3, fallback: Quat) -> Quat {
-    let offset = target - origin;
-    let horizontal = Vec2::new(offset.x, offset.z);
-
-    if horizontal.length_squared() <= 0.0001 {
-        return fallback;
-    }
-
-    Quat::from_rotation_y(horizontal.x.atan2(horizontal.y))
-}
-
-fn random_direction(rng: &mut SplitMix64) -> Vec3 {
-    let mut direction = Vec3::new(rng.next_f32(-1.0, 1.0), 0.0, rng.next_f32(-1.0, 1.0));
-
-    if direction.length_squared() < 0.0001 {
-        direction = Vec3::new(1.0, 0.0, 0.0);
-    }
-
-    direction.normalize()
-}
-
-fn signed_offset(rng: &mut SplitMix64, min: f32, max: f32) -> f32 {
-    let value = rng.next_f32(min, max);
-    if rng.next_u64() & 1 == 0 {
-        -value
-    } else {
-        value
-    }
 }
 
 fn visual_base_color(entity_index: usize, layout: VisualLayout) -> Color {
@@ -1188,58 +578,5 @@ pub(crate) fn restart_visual_plans(
                 panic!("failed to rebuild looping visual plan for entity {entity:?}: {error}");
             }
         }
-    }
-}
-
-#[allow(clippy::type_complexity)]
-pub(crate) fn restart_looping_plans(
-    mut completed: ResMut<PlanCompletionQueue>,
-    mut work_queue: ResMut<PlanWorkQueue>,
-    mut plans: Query<
-        (
-            Entity,
-            &mut Plan,
-            &mut BenchPosition,
-            &mut BenchRotation,
-            &mut BenchScale,
-            &mut BenchColor,
-        ),
-        With<BenchEntity>,
-    >,
-    mut stats: ResMut<BenchStats>,
-) {
-    let mut restarted = 0u64;
-
-    for entity in completed.drain() {
-        let Ok((entity, mut plan, mut position, mut rotation, mut scale, mut color)) =
-            plans.get_mut(entity)
-        else {
-            continue;
-        };
-
-        if plan.state().is_terminal() && plan.state() != PlanState::Success {
-            panic!(
-                "benchmark plan on entity {entity:?} entered terminal failure state {state:?}",
-                state = plan.state()
-            );
-        }
-
-        if plan.state() != PlanState::Success {
-            continue;
-        }
-
-        position.0 = Vec3::ZERO;
-        rotation.0 = Quat::IDENTITY;
-        scale.0 = Vec3::splat(1.0);
-        color.0 = Color::WHITE;
-        plan.reset_runtime()
-            .expect("completed plans must be resettable");
-        work_queue.enqueue(entity);
-        restarted += 1;
-    }
-
-    if restarted > 0 {
-        stats.loops_completed += restarted;
-        stats.loops_since_report += restarted;
     }
 }

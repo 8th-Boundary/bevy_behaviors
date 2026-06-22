@@ -54,8 +54,10 @@ struct MoveTo {
 }
 ```
 
-Every field must implement `BehaviorFieldCodec`. The derive macro encodes all
-fields, including the state field, into the plan's baked payload.
+Every non-state field must implement `BehaviorFieldCodec`. The derive macro
+encodes non-state fields into the plan's baked payload; the `#[behavior_state]`
+field is initialized as `Inactive` on decode and set by the runtime on phase
+entry.
 
 The derive macro is enabled by the default `derive` feature. A manual
 `Behavior` implementation can provide a custom binary representation.
@@ -108,7 +110,8 @@ enqueue it; call `PlanWorkQueue::enqueue(entity)` after replacement or reset.
 ## Writing the Behavior System
 
 The live component state is authoritative for behavior logic. The plan tracks
-a matching state for orchestration, so every state change must be reported:
+matching terminal progress for orchestration, so terminal state changes must be
+reported:
 
 ```rust
 fn move_to_system(
@@ -152,9 +155,9 @@ The bundled examples show the equivalent lower-level `SmallVec` pattern.
 
 Do not report a transition to `Inactive`. The runtime owns deactivation.
 
-The transition's `from` state must match the last state reported to the plan.
-For example, either report `Start -> Success` directly or report
-`Start -> Running` followed later by `Running -> Success`.
+Active-to-active transitions are optional. For example, either report
+`Start -> Success` directly, report only `Running -> Success` after local
+startup, or report `Start -> Running` followed later by `Running -> Success`.
 
 ## Frame Flow
 

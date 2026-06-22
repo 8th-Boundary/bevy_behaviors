@@ -1,5 +1,6 @@
 use proc_macro::TokenStream;
-use quote::quote;
+use proc_macro_crate::{crate_name, FoundCrate};
+use quote::{format_ident, quote};
 use syn::{
     parse_macro_input, spanned::Spanned, Attribute, Data, DeriveInput, Error, Expr, Field, Fields,
     FieldsNamed, LitStr, Result, Type, TypePath,
@@ -80,7 +81,8 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
         0
     };
 
-    let policy = parse_behavior_policy(&input.attrs, ident)?;
+    let crate_path = behavior_crate_path(ident.span())?;
+    let policy = parse_behavior_policy(&input.attrs, ident, &crate_path)?;
 
     if let Some(error) = errors {
         return Err(error);
@@ -91,8 +93,12 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
         .ident
         .as_ref()
         .expect("named struct fields always have identifiers");
-
-    let field_idents = fields
+    let codec_fields = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| (index != state_index).then_some(*field))
+        .collect::<Vec<_>>();
+    let codec_field_idents = codec_fields
         .iter()
         .map(|field| {
             field
@@ -101,109 +107,125 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
                 .expect("named struct fields always have identifiers")
         })
         .collect::<Vec<_>>();
-    let field_types = fields.iter().map(|field| &field.ty).collect::<Vec<_>>();
+    let codec_field_types = codec_fields
+        .iter()
+        .map(|field| &field.ty)
+        .collect::<Vec<_>>();
     let mut generics = input.generics.clone();
     {
         let where_clause = generics.make_where_clause();
-        for ty in &field_types {
+        for ty in &codec_field_types {
             where_clause
                 .predicates
-                .push(syn::parse_quote!(#ty: ::bevy_behaviors::BehaviorFieldCodec));
+                .push(syn::parse_quote!(#ty: #crate_path::BehaviorFieldCodec));
         }
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
-    let align_expr = field_types.iter().fold(quote!(1usize), |acc, ty| {
+    let align_expr = codec_field_types.iter().fold(quote!(1usize), |acc, ty| {
         quote!({
-            if #acc > <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN {
+            if #acc > <#ty as #crate_path::BehaviorFieldCodec>::ALIGN {
                 #acc
             } else {
-                <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN
+                <#ty as #crate_path::BehaviorFieldCodec>::ALIGN
             }
         })
     });
 
-    let encode_len_fields = field_idents
-        .iter()
-        .zip(field_types.iter())
-        .map(|(ident, ty)| {
-            quote! {
-                cursor = ::bevy_behaviors::align_up(
-                    cursor,
-                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
-                );
-                cursor = cursor.saturating_add(
-                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::encode_len(&self.#ident),
-                );
-            }
-        });
-
-    let encode_fields = field_idents
-        .iter()
-        .zip(field_types.iter())
-        .map(|(ident, ty)| {
-            quote! {
-                let aligned = ::bevy_behaviors::align_up(
-                    cursor,
-                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
-                );
-                if aligned > out.len() {
-                    return Err(::bevy_behaviors::BehaviorError::CodecBufferTooSmall {
-                        operation: "aligning a derived behavior field",
-                        needed: aligned,
-                        available: out.len(),
-                    });
+    let encode_len_fields =
+        codec_field_idents
+            .iter()
+            .zip(codec_field_types.iter())
+            .map(|(ident, ty)| {
+                quote! {
+                    cursor = #crate_path::align_up(
+                        cursor,
+                        <#ty as #crate_path::BehaviorFieldCodec>::ALIGN,
+                    );
+                    cursor = cursor.saturating_add(
+                        <#ty as #crate_path::BehaviorFieldCodec>::encode_len(&self.#ident),
+                    );
                 }
-                out[cursor..aligned].fill(0);
-                cursor = aligned;
-                let len =
-                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::encode_len(&self.#ident);
-                let end = cursor.checked_add(len).ok_or(
-                    ::bevy_behaviors::BehaviorError::ArithmeticOverflow {
-                        operation: "encoding a derived behavior field",
-                    },
-                )?;
-                if end > out.len() {
-                    return Err(::bevy_behaviors::BehaviorError::CodecBufferTooSmall {
-                        operation: "encoding a derived behavior field",
-                        needed: end,
-                        available: out.len(),
-                    });
-                }
-                <#ty as ::bevy_behaviors::BehaviorFieldCodec>::encode(
-                    &self.#ident,
-                    &mut out[cursor..end],
-                )?;
-                cursor = end;
-            }
-        });
+            });
 
-    let decode_fields = field_idents
-        .iter()
-        .zip(field_types.iter())
-        .map(|(ident, ty)| {
-            quote! {
-                cursor = ::bevy_behaviors::align_up(
-                    cursor,
-                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::ALIGN,
-                );
-                if cursor > bytes.len() {
-                    return Err(::bevy_behaviors::BehaviorError::CodecBufferTooSmall {
-                        operation: "aligning a decoded behavior field",
-                        needed: cursor,
-                        available: bytes.len(),
-                    });
+    let encode_fields =
+        codec_field_idents
+            .iter()
+            .zip(codec_field_types.iter())
+            .map(|(ident, ty)| {
+                quote! {
+                    let aligned = #crate_path::align_up(
+                        cursor,
+                        <#ty as #crate_path::BehaviorFieldCodec>::ALIGN,
+                    );
+                    if aligned > out.len() {
+                        return Err(#crate_path::BehaviorError::CodecBufferTooSmall {
+                            operation: "aligning a derived behavior field",
+                            needed: aligned,
+                            available: out.len(),
+                        });
+                    }
+                    out[cursor..aligned].fill(0);
+                    cursor = aligned;
+                    let len =
+                        <#ty as #crate_path::BehaviorFieldCodec>::encode_len(&self.#ident);
+                    let end = cursor.checked_add(len).ok_or(
+                        #crate_path::BehaviorError::ArithmeticOverflow {
+                            operation: "encoding a derived behavior field",
+                        },
+                    )?;
+                    if end > out.len() {
+                        return Err(#crate_path::BehaviorError::CodecBufferTooSmall {
+                            operation: "encoding a derived behavior field",
+                            needed: end,
+                            available: out.len(),
+                        });
+                    }
+                    <#ty as #crate_path::BehaviorFieldCodec>::encode(
+                        &self.#ident,
+                        &mut out[cursor..end],
+                    )?;
+                    cursor = end;
                 }
-                let #ident =
-                    <#ty as ::bevy_behaviors::BehaviorFieldCodec>::decode(bytes, &mut cursor)?;
-            }
-        });
+            });
 
-    let build_fields = field_idents.iter().map(|ident| quote!(#ident));
+    let decode_fields =
+        codec_field_idents
+            .iter()
+            .zip(codec_field_types.iter())
+            .map(|(ident, ty)| {
+                quote! {
+                    cursor = #crate_path::align_up(
+                        cursor,
+                        <#ty as #crate_path::BehaviorFieldCodec>::ALIGN,
+                    );
+                    if cursor > bytes.len() {
+                        return Err(#crate_path::BehaviorError::CodecBufferTooSmall {
+                            operation: "aligning a decoded behavior field",
+                            needed: cursor,
+                            available: bytes.len(),
+                        });
+                    }
+                    let #ident =
+                        <#ty as #crate_path::BehaviorFieldCodec>::decode(bytes, &mut cursor)?;
+                }
+            });
+
+    let build_fields = fields.iter().enumerate().map(|(index, field)| {
+        let ident = field
+            .ident
+            .as_ref()
+            .expect("named struct fields always have identifiers");
+        if index == state_index {
+            quote!(#ident: #crate_path::BehaviorState::Inactive)
+        } else {
+            quote!(#ident)
+        }
+    });
 
     Ok(quote! {
-        impl #impl_generics ::bevy_behaviors::Behavior for #ident #ty_generics #where_clause {
-            const POLICY: ::bevy_behaviors::BehaviorPolicy = #policy;
+        impl #impl_generics #crate_path::Behavior for #ident #ty_generics #where_clause {
+            const POLICY: #crate_path::BehaviorPolicy = #policy;
             const ALIGN: usize = #align_expr;
 
             #[inline]
@@ -217,10 +239,10 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
             fn encode(
                 &self,
                 out: &mut [u8],
-            ) -> ::core::result::Result<(), ::bevy_behaviors::BehaviorError> {
+            ) -> ::core::result::Result<(), #crate_path::BehaviorError> {
                 let expected = self.encode_len();
                 if out.len() < expected {
-                    return Err(::bevy_behaviors::BehaviorError::CodecBufferTooSmall {
+                    return Err(#crate_path::BehaviorError::CodecBufferTooSmall {
                         operation: "encoding a derived behavior",
                         needed: expected,
                         available: out.len(),
@@ -234,7 +256,7 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
             #[inline]
             fn decode(
                 bytes: &[u8],
-            ) -> ::core::result::Result<Self, ::bevy_behaviors::BehaviorError> {
+            ) -> ::core::result::Result<Self, #crate_path::BehaviorError> {
                 let mut cursor = 0usize;
                 #(#decode_fields)*
                 Ok(Self {
@@ -243,12 +265,12 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
             }
 
             #[inline]
-            fn state(&self) -> ::bevy_behaviors::BehaviorState {
+            fn state(&self) -> #crate_path::BehaviorState {
                 self.#state_ident
             }
 
             #[inline]
-            fn set_state(&mut self, state: ::bevy_behaviors::BehaviorState) {
+            fn set_state(&mut self, state: #crate_path::BehaviorState) {
                 self.#state_ident = state;
             }
         }
@@ -258,6 +280,7 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
 fn parse_behavior_policy(
     attrs: &[Attribute],
     ident: &syn::Ident,
+    crate_path: &proc_macro2::TokenStream,
 ) -> Result<proc_macro2::TokenStream> {
     let mut policy: Option<LitStr> = None;
 
@@ -308,10 +331,10 @@ fn parse_behavior_policy(
     let value = policy.value();
     let token = match value.trim().to_ascii_lowercase().as_str() {
         "state_based" | "state-based" | "statebased" => {
-            quote!(::bevy_behaviors::BehaviorPolicy::StateBased)
+            quote!(#crate_path::BehaviorPolicy::StateBased)
         }
         "composition_based" | "composition-based" | "compositionbased" => {
-            quote!(::bevy_behaviors::BehaviorPolicy::CompositionBased)
+            quote!(#crate_path::BehaviorPolicy::CompositionBased)
         }
         _ => {
             return Err(Error::new(
@@ -322,6 +345,16 @@ fn parse_behavior_policy(
     };
 
     Ok(token)
+}
+
+fn behavior_crate_path(span: proc_macro2::Span) -> Result<proc_macro2::TokenStream> {
+    match crate_name("bevy_behaviors").map_err(|error| Error::new(span, error))? {
+        FoundCrate::Itself => Ok(quote!(::bevy_behaviors)),
+        FoundCrate::Name(name) => {
+            let ident = format_ident!("{}", name);
+            Ok(quote!(::#ident))
+        }
+    }
 }
 
 fn has_behavior_state_attr(field: &Field) -> Result<bool> {

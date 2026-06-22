@@ -143,8 +143,9 @@ fn main() {
 }
 ```
 
-Behavior systems must report every component state change. The transition's
-`from` state must match the state most recently reported to the plan.
+Behavior systems must report terminal state changes. Active-to-active changes
+such as `Start -> Running` may be reported, but can be skipped; terminal
+transitions from any active state are accepted.
 
 ## Runtime Model
 

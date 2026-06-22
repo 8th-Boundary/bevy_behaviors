@@ -129,11 +129,10 @@ impl FromStr for BehaviorState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PhaseStatus {
     Inactive = 0,
-    Start = 1,
-    Running = 2,
-    Success = 3,
-    Cancelled = 4,
-    Error = 5,
+    Running = 1,
+    Success = 2,
+    Cancelled = 3,
+    Error = 4,
 }
 
 impl Default for PhaseStatus {
@@ -146,7 +145,7 @@ impl Default for PhaseStatus {
 impl PhaseStatus {
     #[inline]
     pub const fn is_active(self) -> bool {
-        matches!(self, Self::Start | Self::Running)
+        matches!(self, Self::Running)
     }
 
     #[inline]
@@ -163,7 +162,6 @@ impl PhaseStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Inactive => "inactive",
-            Self::Start => "start",
             Self::Running => "running",
             Self::Success => "success",
             Self::Cancelled => "cancelled",
@@ -184,7 +182,6 @@ impl FromStr for PhaseStatus {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.trim().to_ascii_lowercase().as_str() {
             "inactive" => Ok(Self::Inactive),
-            "start" => Ok(Self::Start),
             "running" => Ok(Self::Running),
             "success" => Ok(Self::Success),
             "cancelled" | "canceled" => Ok(Self::Cancelled),
@@ -200,11 +197,10 @@ impl FromStr for PhaseStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlanState {
     Inactive = 0,
-    Start = 1,
-    Running = 2,
-    Success = 3,
-    Cancelled = 4,
-    Error = 5,
+    Running = 1,
+    Success = 2,
+    Cancelled = 3,
+    Error = 4,
 }
 
 impl Default for PlanState {
@@ -217,7 +213,7 @@ impl Default for PlanState {
 impl PlanState {
     #[inline]
     pub const fn is_active(self) -> bool {
-        matches!(self, Self::Start | Self::Running)
+        matches!(self, Self::Running)
     }
 
     #[inline]
@@ -234,7 +230,6 @@ impl PlanState {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Inactive => "inactive",
-            Self::Start => "start",
             Self::Running => "running",
             Self::Success => "success",
             Self::Cancelled => "cancelled",
@@ -255,7 +250,6 @@ impl FromStr for PlanState {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.trim().to_ascii_lowercase().as_str() {
             "inactive" => Ok(Self::Inactive),
-            "start" => Ok(Self::Start),
             "running" => Ok(Self::Running),
             "success" => Ok(Self::Success),
             "cancelled" | "canceled" => Ok(Self::Cancelled),

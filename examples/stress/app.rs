@@ -15,7 +15,7 @@ use bevy::{
 use bevy_behaviors::prelude::*;
 use bevy_ecs::schedule::{ApplyDeferred, IntoScheduleConfigs};
 
-#[path = "../basic/behaviors.rs"]
+#[path = "../shared/visual_behaviors.rs"]
 mod behaviors;
 #[allow(dead_code)]
 mod config;

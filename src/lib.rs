@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+extern crate self as bevy_behaviors;
+
 mod behavior;
 mod codec;
 mod error;

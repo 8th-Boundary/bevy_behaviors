@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
 use bevy_ecs::schedule::IntoScheduleConfigs;
 
-#[path = "behaviors.rs"]
+#[path = "../shared/visual_behaviors.rs"]
 mod behaviors;
 mod hud;
 mod scene;

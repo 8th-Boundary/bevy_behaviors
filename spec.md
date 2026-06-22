@@ -73,9 +73,10 @@ The default policy is `state_based`.
 - `Cancelled`: terminated without success
 - `Error`: failed
 
-Behavior systems must report every actual state change through
-`BehaviorTransitionBatch`. The transition's `from` value must match the plan's
-tracked value.
+Behavior systems must report terminal state changes through
+`BehaviorTransitionBatch`. Active-to-active transitions such as
+`Start -> Running` may be reported, but can be skipped; terminal transitions
+from any active state are accepted.
 
 Transitions to `Inactive` are owned by the orchestration runtime and are
 rejected when reported by behavior systems.
@@ -85,7 +86,6 @@ rejected when reported by behavior systems.
 Phases and plans use the same broad lifecycle:
 
 - inactive
-- starting
 - running
 - success
 - cancelled

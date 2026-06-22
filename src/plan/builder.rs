@@ -1,0 +1,160 @@
+use smallvec::SmallVec;
+use std::sync::Arc;
+
+use crate::behavior::{behavior_runtime_info, BehaviorRuntimeInfo};
+use crate::codec::checked_align_up;
+use crate::error::BehaviorError;
+use crate::state::PlanState;
+
+use super::{BehaviorEntry, Phase, PhaseProgress, PhaseState, Plan, PlanDefinition};
+
+/// Builder that packs behavior payloads into contiguous plan storage.
+pub struct PlanBuilder {
+    phases: SmallVec<[Phase; 4]>,
+    behaviors: SmallVec<[BehaviorEntry; 16]>,
+    runtime: SmallVec<[BehaviorRuntimeInfo; 16]>,
+    data: Vec<u8>,
+    open_phase_start: Option<usize>,
+}
+
+impl Default for PlanBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PlanBuilder {
+    /// Construct an empty builder.
+    #[inline]
+    pub fn new() -> Self {
+        Self {
+            phases: SmallVec::new(),
+            behaviors: SmallVec::new(),
+            runtime: SmallVec::new(),
+            data: Vec::new(),
+            open_phase_start: None,
+        }
+    }
+
+    /// Reserve phase metadata capacity.
+    #[inline]
+    pub fn with_phase_capacity(mut self, n: usize) -> Self {
+        self.phases.reserve(n);
+        self
+    }
+
+    /// Reserve behavior metadata capacity.
+    #[inline]
+    pub fn with_behavior_capacity(mut self, n: usize) -> Self {
+        self.behaviors.reserve(n);
+        self.runtime.reserve(n);
+        self
+    }
+
+    /// Reserve packed payload capacity.
+    #[inline]
+    pub fn with_data_capacity(mut self, n: usize) -> Self {
+        self.data.reserve(n);
+        self
+    }
+
+    /// Begin a new phase.
+    pub fn begin_phase(&mut self) -> Result<&mut Self, BehaviorError> {
+        if self.open_phase_start.is_some() {
+            return Err(BehaviorError::PhaseAlreadyOpen);
+        }
+
+        self.open_phase_start = Some(self.behaviors.len());
+        Ok(self)
+    }
+
+    /// Bake one behavior into the open phase.
+    pub fn push_behavior<T>(&mut self, behavior: &T) -> Result<&mut Self, BehaviorError>
+    where
+        T: crate::Behavior,
+    {
+        if self.open_phase_start.is_none() {
+            return Err(BehaviorError::PhaseNotOpen);
+        }
+
+        let phase_start = self.open_phase_start.ok_or(BehaviorError::PhaseNotOpen)?;
+        let type_id = core::any::TypeId::of::<T>();
+        if self.behaviors[phase_start..]
+            .iter()
+            .any(|entry| entry.type_id == type_id)
+        {
+            return Err(BehaviorError::DuplicateBehaviorTypeInPhase {
+                type_name: core::any::type_name::<T>(),
+            });
+        }
+
+        let align = T::ALIGN.max(1);
+        let len = behavior.encode_len();
+        let original_data_len = self.data.len();
+        let start =
+            checked_align_up(self.data.len(), align).ok_or(BehaviorError::ArithmeticOverflow {
+                operation: "aligning a behavior payload",
+            })?;
+        let end = start
+            .checked_add(len)
+            .ok_or(BehaviorError::PlanTooLarge { len })?;
+        let offset =
+            u32::try_from(start).map_err(|_| BehaviorError::PlanTooLarge { len: start })?;
+        let len_u32 = u32::try_from(len).map_err(|_| BehaviorError::PlanTooLarge { len })?;
+        u32::try_from(end).map_err(|_| BehaviorError::PlanTooLarge { len: end })?;
+
+        if start > self.data.len() {
+            self.data.resize(start, 0);
+        }
+        self.data.resize(end, 0);
+        if let Err(error) = behavior.encode(&mut self.data[start..end]) {
+            self.data.truncate(original_data_len);
+            return Err(error);
+        }
+
+        self.behaviors.push(BehaviorEntry {
+            type_id: core::any::TypeId::of::<T>(),
+            offset,
+            len: len_u32,
+        });
+        self.runtime.push(behavior_runtime_info::<T>());
+        Ok(self)
+    }
+
+    /// Finish the open phase.
+    pub fn end_phase(&mut self) -> Result<&mut Self, BehaviorError> {
+        let Some(start) = self.open_phase_start.take() else {
+            return Err(BehaviorError::PhaseNotOpen);
+        };
+
+        let end = self.behaviors.len();
+        let phase_len = end - start;
+        if phase_len > u16::MAX as usize {
+            return Err(BehaviorError::PhaseTooLarge { len: phase_len });
+        }
+        let start = u32::try_from(start).map_err(|_| BehaviorError::PlanTooLarge { len: start })?;
+        let end = u32::try_from(end).map_err(|_| BehaviorError::PlanTooLarge { len: end })?;
+        self.phases.push(Phase { start, end });
+        Ok(self)
+    }
+
+    /// Finish any open phase and produce an immutable runtime plan.
+    pub fn build(mut self) -> Result<Plan, BehaviorError> {
+        if self.open_phase_start.is_some() {
+            self.end_phase()?;
+        }
+
+        Ok(Plan {
+            state: PlanState::Inactive,
+            current: PhaseState::default(),
+            progress: PhaseProgress::default(),
+            definition: PlanDefinition {
+                phases: Arc::from(self.phases.into_vec()),
+                behaviors: Arc::from(self.behaviors.into_vec()),
+                data: Arc::from(self.data),
+                runtime: Arc::from(self.runtime.into_vec()),
+            },
+            current_states: SmallVec::new(),
+        })
+    }
+}
