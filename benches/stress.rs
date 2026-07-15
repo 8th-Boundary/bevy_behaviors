@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
+use bevy_semantics::SemanticAppExt;
 use criterion::{black_box, BatchSize, BenchmarkId, Criterion, Throughput};
 
 #[path = "../examples/stress/behaviors.rs"]
@@ -40,6 +41,7 @@ fn main() {
     bench_spawn_application(&mut criterion, &config);
     bench_loop_updates(&mut criterion, &config);
     bench_first_activation(&mut criterion, &config);
+    bench_first_activation_semantics_prewarmed(&mut criterion, &config);
     bench_first_activation_preloaded(&mut criterion, &config);
 
     criterion.final_summary();
@@ -51,6 +53,15 @@ fn build_app(config: &config::BenchConfig) -> App {
 
 fn build_activation_app(config: &config::BenchConfig) -> App {
     build_app_with_startup(config, false)
+}
+
+fn build_prewarmed_activation_app(config: &config::BenchConfig) -> App {
+    let mut app = build_activation_app(config);
+    app.register_semantic_component::<behaviors::Translate>()
+        .register_semantic_component::<behaviors::Rotate>()
+        .register_semantic_component::<behaviors::Scale>()
+        .register_semantic_component::<behaviors::Tint>();
+    app
 }
 
 fn build_app_with_startup(config: &config::BenchConfig, include_startup: bool) -> App {
@@ -199,6 +210,35 @@ fn bench_first_activation_preloaded(c: &mut Criterion, config: &config::BenchCon
                     let setup = scene::prepare_preloaded_bench_setup(config)
                         .expect("failed to prepare benchmark scene data");
                     let mut app = build_activation_app(config);
+                    app.world_mut().spawn_batch(setup.bundles);
+                    app
+                },
+                |mut app| {
+                    app.update();
+                    let loops_completed =
+                        app.world().resource::<stats::BenchStats>().loops_completed;
+                    black_box(loops_completed);
+                },
+                BatchSize::LargeInput,
+            );
+        },
+    );
+
+    group.finish();
+}
+
+fn bench_first_activation_semantics_prewarmed(c: &mut Criterion, config: &config::BenchConfig) {
+    let mut group = c.benchmark_group("behaviors_first_activation_semantics_prewarmed");
+    group.throughput(Throughput::Elements(config.entities as u64));
+
+    group.bench_function(
+        BenchmarkId::new("activation_only", config_label(config)),
+        |b| {
+            b.iter_batched(
+                || {
+                    let setup = scene::prepare_bench_setup(config)
+                        .expect("failed to prepare benchmark scene data");
+                    let mut app = build_prewarmed_activation_app(config);
                     app.world_mut().spawn_batch(setup.bundles);
                     app
                 },
