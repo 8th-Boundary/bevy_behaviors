@@ -29,6 +29,7 @@ fn record_transition(
 
 #[derive(Component, Clone, Debug, Behavior)]
 #[behavior_policy = "state_based"]
+#[semantic(kind = "Translate")]
 pub(crate) struct Translate {
     start: Vec3,
     end: Vec3,
@@ -50,6 +51,7 @@ impl Translate {
 
 #[derive(Component, Clone, Debug, Behavior)]
 #[behavior_policy = "state_based"]
+#[semantic(kind = "Rotate")]
 pub(crate) struct Rotate {
     start: Quat,
     end: Quat,
@@ -71,6 +73,7 @@ impl Rotate {
 
 #[derive(Component, Clone, Debug, Behavior)]
 #[behavior_policy = "state_based"]
+#[semantic(kind = "Scale")]
 pub(crate) struct Scale {
     start: Vec3,
     end: Vec3,
@@ -92,6 +95,7 @@ impl Scale {
 
 #[derive(Component, Clone, Debug, Behavior)]
 #[behavior_policy = "state_based"]
+#[semantic(kind = "Tint")]
 pub(crate) struct Tint {
     start: [f32; 4],
     current: [f32; 4],

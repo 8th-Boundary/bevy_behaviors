@@ -46,6 +46,7 @@ use bevy_behaviors::prelude::*;
 
 #[derive(Component, Clone, Debug, Behavior)]
 #[behavior_policy = "state_based"]
+#[semantic(kind = "MoveTo")]
 struct MoveTo {
     destination: Vec3,
     speed: f32,
@@ -60,7 +61,10 @@ field is initialized as `Inactive` on decode and set by the runtime on phase
 entry.
 
 The derive macro is enabled by the default `derive` feature. A manual
-`Behavior` implementation can provide a custom binary representation.
+`Behavior` implementation can provide a custom binary representation. The
+default `semantics` feature requires every pushed behavior to implement
+`SemanticComponent`; the derive generates that implementation from the
+explicit semantic name.
 
 Use `state_based` when the component should remain resident after a phase.
 Use `composition_based` when it should be removed after the phase.
@@ -68,6 +72,11 @@ Use `composition_based` when it should be removed after the phase.
 On phase entry, both policies decode the baked snapshot and insert or replace
 the component. A state-based component is therefore refreshed from plan data
 when its type appears again in a later phase.
+
+Before decoding, phase entry registers the behavior's stable `Kind` and
+`TypeId` with the semantic registry and binds the `Kind` to the current
+world's `ComponentId`. Registration is idempotent and world-local. Plans retain
+`Kind` and `TypeId`, but never retain `ComponentId`.
 
 ## Building a Plan
 

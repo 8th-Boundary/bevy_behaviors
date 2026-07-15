@@ -36,7 +36,8 @@ The minimum supported Rust version is `1.95.0`.
 - Batched behavior transitions
 - Deduplicated plan work and completion queues
 - Recoverable runtime failure reporting
-- Optional `#[derive(Behavior)]` support, enabled by default
+- Compile-time semantic `Kind` identity and world-local component registration
+- Optional `#[derive(Behavior)]` support; derive and semantics are enabled by default
 - Basic, stress, and Criterion benchmark targets
 
 ## Installation
@@ -67,6 +68,7 @@ use std::any::TypeId;
 
 #[derive(Component, Clone, Debug, Behavior)]
 #[behavior_policy = "state_based"]
+#[semantic(kind = "MoveTo")]
 struct MoveTo {
     destination: Vec3,
     speed: f32,
@@ -147,6 +149,31 @@ Behavior systems must report terminal state changes. Active-to-active changes
 such as `Start -> Running` may be reported, but can be skipped; terminal
 transitions from any active state are accepted.
 
+With the default `semantics` feature, the `Behavior` derive also implements
+`SemanticComponent`. `MoveTo::KIND` is a stable compile-time identity, while
+the existing `TypeId` remains the Rust runtime identity stored in the plan.
+The first time `MoveTo` enters a particular world, the runtime establishes:
+
+```text
+MoveTo::KIND ↔ TypeId::of::<MoveTo>() ↔ that world's ComponentId
+```
+
+No `ComponentId` is stored in a plan. Explicit registration through
+`bevy_semantics::SemanticAppExt` remains available when an application needs
+the mapping before first execution. Manual `Behavior` implementations must
+also implement `SemanticComponent` when semantics are enabled.
+
+The redundant double-derive form is supported with an explicit marker:
+
+```rust
+#[derive(Component, Behavior, SemanticComponent)]
+#[semantic(kind = "MoveTo", standalone)]
+struct MoveTo {
+    #[behavior_state]
+    state: BehaviorState,
+}
+```
+
 ## Runtime Model
 
 1. Newly added plans are queued in `PreUpdate`.
@@ -168,7 +195,9 @@ See [summary.md](summary.md) for the developer onboarding guide and
 - `composition_based`: the component is removed on phase exit.
 
 Both policies decode the baked snapshot on phase entry and insert or replace
-the component.
+the component. Semantic registration happens first; a registration conflict
+uses the ordinary recoverable plan-failure path and does not insert the
+conflicting behavior.
 
 ## Examples
 

@@ -1,7 +1,7 @@
 use smallvec::SmallVec;
 use std::sync::Arc;
 
-use crate::behavior::{behavior_runtime_info, BehaviorRuntimeInfo};
+use crate::behavior::{behavior_runtime_info, BehaviorRuntimeInfo, RuntimeBehavior};
 use crate::codec::checked_align_up;
 use crate::error::BehaviorError;
 use crate::state::PlanState;
@@ -69,9 +69,26 @@ impl PlanBuilder {
     }
 
     /// Bake one behavior into the open phase.
+    #[cfg(feature = "semantics")]
+    pub fn push_behavior<T>(&mut self, behavior: &T) -> Result<&mut Self, BehaviorError>
+    where
+        T: crate::Behavior + bevy_semantics::SemanticComponent,
+    {
+        self.push_behavior_inner(behavior)
+    }
+
+    /// Bake one behavior into the open phase.
+    #[cfg(not(feature = "semantics"))]
     pub fn push_behavior<T>(&mut self, behavior: &T) -> Result<&mut Self, BehaviorError>
     where
         T: crate::Behavior,
+    {
+        self.push_behavior_inner(behavior)
+    }
+
+    fn push_behavior_inner<T>(&mut self, behavior: &T) -> Result<&mut Self, BehaviorError>
+    where
+        T: RuntimeBehavior,
     {
         if self.open_phase_start.is_none() {
             return Err(BehaviorError::PhaseNotOpen);
@@ -114,6 +131,8 @@ impl PlanBuilder {
 
         self.behaviors.push(BehaviorEntry {
             type_id: core::any::TypeId::of::<T>(),
+            #[cfg(feature = "semantics")]
+            kind: T::KIND,
             offset,
             len: len_u32,
         });

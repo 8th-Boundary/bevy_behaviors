@@ -7,8 +7,14 @@ use bevy_behaviors::prelude::*;
 use bevy_ecs::prelude::*;
 use bevy_ecs::system::Command;
 
+#[cfg(feature = "semantics")]
+use bevy_behaviors::__bevy_semantics::{
+    SemanticAppExt, SemanticComponent as _, SemanticComponents, Semantics,
+};
+
 #[derive(Component, Clone, Debug, PartialEq, Behavior)]
 #[behavior_policy = "state_based"]
+#[semantic(kind = "StatefulBehavior")]
 struct StatefulBehavior {
     value: u32,
     label: String,
@@ -30,6 +36,7 @@ impl StatefulBehavior {
 
 #[derive(Component, Clone, Debug, PartialEq, Behavior)]
 #[behavior_policy = "composition_based"]
+#[semantic(kind = "EphemeralBehavior")]
 struct EphemeralBehavior {
     value: u64,
     #[behavior_state]
@@ -78,6 +85,46 @@ impl Behavior for BrokenBehavior {
     }
 }
 
+#[cfg(feature = "semantics")]
+impl bevy_behaviors::__bevy_semantics::SemanticComponent for BrokenBehavior {
+    const KIND: bevy_behaviors::__bevy_semantics::Kind =
+        bevy_behaviors::__bevy_semantics::kind!("BrokenBehavior");
+    const KIND_NAME: &'static str = "BrokenBehavior";
+}
+
+#[cfg(feature = "semantics")]
+#[derive(Component, Clone, Debug, PartialEq, Behavior)]
+#[behavior_policy = "state_based"]
+#[semantic(kind = "ConflictingBehavior")]
+struct FirstConflictingBehavior {
+    #[behavior_state]
+    state: BehaviorState,
+}
+
+#[cfg(feature = "semantics")]
+#[derive(Component, Clone, Debug, PartialEq, Behavior)]
+#[behavior_policy = "state_based"]
+#[semantic(kind = "ConflictingBehavior")]
+struct SecondConflictingBehavior {
+    #[behavior_state]
+    state: BehaviorState,
+}
+
+#[cfg(feature = "semantics")]
+#[derive(
+    Component,
+    Clone,
+    Debug,
+    PartialEq,
+    Behavior,
+    bevy_behaviors::__bevy_semantics::SemanticComponent,
+)]
+#[semantic(kind = "ExplicitSemanticBehavior", standalone)]
+struct ExplicitSemanticBehavior {
+    #[behavior_state]
+    state: BehaviorState,
+}
+
 fn finish_stateful(
     mut commands: Commands<'_, '_>,
     mut behaviors: Query<'_, '_, (Entity, &mut StatefulBehavior)>,
@@ -112,6 +159,19 @@ fn finish_ephemeral(
     }
 }
 
+#[cfg(feature = "semantics")]
+fn single_behavior_plan<T>(behavior: &T) -> Plan
+where
+    T: Behavior + bevy_behaviors::__bevy_semantics::SemanticComponent,
+{
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(behavior).unwrap();
+    builder.end_phase().unwrap();
+    builder.build().unwrap()
+}
+
+#[cfg(not(feature = "semantics"))]
 fn single_behavior_plan<T: Behavior>(behavior: &T) -> Plan {
     let mut builder = PlanBuilder::new();
     builder.begin_phase().unwrap();
@@ -151,6 +211,171 @@ fn builder_rejects_duplicate_behavior_types_without_corrupting_the_phase() {
     let plan = builder.build().unwrap();
     assert_eq!(plan.phase_count(), 1);
     assert_eq!(plan.phase_behavior_count(0), 1);
+}
+
+#[cfg(feature = "semantics")]
+#[test]
+fn plan_entries_keep_type_and_kind_and_first_entry_registers_the_component() {
+    let plan = single_behavior_plan(&StatefulBehavior::new(21));
+    let entry = plan.behavior(0).expect("one behavior entry");
+    assert_eq!(entry.type_id, TypeId::of::<StatefulBehavior>());
+    assert_eq!(entry.kind, StatefulBehavior::KIND);
+
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+    let entity = app.world_mut().spawn(plan).id();
+    assert!(app.world().get_resource::<SemanticComponents>().is_none());
+
+    app.update();
+
+    let component_id = app
+        .world()
+        .component_id::<StatefulBehavior>()
+        .expect("behavior component should be registered");
+    let mappings = app.world().resource::<SemanticComponents>();
+    assert_eq!(
+        mappings.component_id(StatefulBehavior::KIND),
+        Some(component_id)
+    );
+    assert_eq!(mappings.kind(component_id), Some(StatefulBehavior::KIND));
+    assert!(app.world().entity(entity).contains::<StatefulBehavior>());
+    assert_eq!(
+        app.world()
+            .resource::<Semantics>()
+            .kind_of::<StatefulBehavior>(),
+        Ok(StatefulBehavior::KIND)
+    );
+}
+
+#[cfg(feature = "semantics")]
+#[test]
+fn explicit_semantic_prewarming_is_idempotent_with_runtime_entry() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_semantic_component::<StatefulBehavior>();
+    let before = app.world().resource::<SemanticComponents>().len();
+    app.world_mut()
+        .spawn(single_behavior_plan(&StatefulBehavior::new(34)));
+
+    app.update();
+
+    assert_eq!(app.world().resource::<SemanticComponents>().len(), before);
+}
+
+#[cfg(feature = "semantics")]
+#[test]
+fn explicit_semantic_component_derive_does_not_conflict_with_behavior_derive() {
+    let plan = single_behavior_plan(&ExplicitSemanticBehavior {
+        state: BehaviorState::Inactive,
+    });
+    assert_eq!(
+        plan.behavior(0).unwrap().kind,
+        ExplicitSemanticBehavior::KIND
+    );
+}
+
+#[cfg(feature = "semantics")]
+#[test]
+fn behavior_component_ids_are_independent_between_worlds() {
+    #[derive(Component)]
+    struct Perturbation;
+
+    let plan = single_behavior_plan(&StatefulBehavior::new(55));
+    let mut first = App::new();
+    first.add_plugins(BehaviorsPlugin);
+    first.world_mut().spawn(plan.clone());
+
+    let mut second = App::new();
+    second.world_mut().register_component::<Perturbation>();
+    second.add_plugins(BehaviorsPlugin);
+    second.world_mut().spawn(plan);
+
+    first.update();
+    second.update();
+
+    let first_id = first
+        .world()
+        .component_id::<StatefulBehavior>()
+        .expect("first component ID");
+    let second_id = second
+        .world()
+        .component_id::<StatefulBehavior>()
+        .expect("second component ID");
+    assert_ne!(first_id, second_id);
+    assert_eq!(
+        first
+            .world()
+            .resource::<SemanticComponents>()
+            .kind(first_id),
+        Some(StatefulBehavior::KIND)
+    );
+    assert_eq!(
+        second
+            .world()
+            .resource::<SemanticComponents>()
+            .kind(second_id),
+        Some(StatefulBehavior::KIND)
+    );
+}
+
+#[cfg(feature = "semantics")]
+#[test]
+fn semantic_registration_failure_uses_plan_failure_and_exact_unwind() {
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder
+        .push_behavior(&FirstConflictingBehavior {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder
+        .push_behavior(&SecondConflictingBehavior {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder.end_phase().unwrap();
+
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+    let entity = app
+        .world_mut()
+        .spawn((
+            builder.build().unwrap(),
+            SecondConflictingBehavior {
+                state: BehaviorState::Running,
+            },
+        ))
+        .id();
+
+    app.update();
+
+    let entity_ref = app.world().entity(entity);
+    assert_eq!(entity_ref.get::<Plan>().unwrap().state(), PlanState::Error);
+    assert_eq!(
+        entity_ref.get::<FirstConflictingBehavior>().unwrap().state,
+        BehaviorState::Inactive
+    );
+    assert_eq!(
+        entity_ref.get::<SecondConflictingBehavior>().unwrap().state,
+        BehaviorState::Running,
+        "a behavior that never entered must not be unwound"
+    );
+
+    let failures = app
+        .world_mut()
+        .resource_mut::<PlanFailureQueue>()
+        .drain()
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        failures.as_slice(),
+        [PlanFailure {
+            error: BehaviorError::SemanticComponentRegistration {
+                source: bevy_behaviors::__bevy_semantics::SemanticError::KindComponentConflict { .. },
+                ..
+            },
+            ..
+        }]
+    ));
 }
 
 #[test]
@@ -266,6 +491,20 @@ fn activation_failure_marks_the_plan_and_is_reported() {
             value: 99,
         }
     ));
+
+    #[cfg(feature = "semantics")]
+    {
+        let component_id = app
+            .world()
+            .component_id::<BrokenBehavior>()
+            .expect("manual behavior component should register before decoding");
+        assert_eq!(
+            app.world()
+                .resource::<SemanticComponents>()
+                .kind(component_id),
+            Some(BrokenBehavior::KIND)
+        );
+    }
 }
 
 #[test]

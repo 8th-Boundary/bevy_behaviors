@@ -6,7 +6,7 @@ use syn::{
     FieldsNamed, LitStr, Result, Type, TypePath,
 };
 
-#[proc_macro_derive(Behavior, attributes(behavior_state, behavior_policy))]
+#[proc_macro_derive(Behavior, attributes(behavior_state, behavior_policy, semantic))]
 pub fn derive_behavior(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match expand_behavior(&input) {
@@ -83,6 +83,7 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
 
     let crate_path = behavior_crate_path(ident.span())?;
     let policy = parse_behavior_policy(&input.attrs, ident, &crate_path)?;
+    let semantic_impl = expand_semantic_component(input, &crate_path)?;
 
     if let Some(error) = errors {
         return Err(error);
@@ -274,7 +275,112 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
                 self.#state_ident = state;
             }
         }
+
+        #semantic_impl
     })
+}
+
+#[cfg(feature = "semantics")]
+fn expand_semantic_component(
+    input: &DeriveInput,
+    crate_path: &proc_macro2::TokenStream,
+) -> Result<proc_macro2::TokenStream> {
+    let (name, standalone) = parse_semantic_name(&input.attrs, input.ident.span())?;
+    if standalone {
+        return Ok(quote!());
+    }
+    if !input.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            &input.generics,
+            "generic behaviors require explicit concrete `SemanticComponent` implementations",
+        ));
+    }
+
+    let ident = &input.ident;
+    let generics = input.generics.clone();
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    Ok(quote! {
+        impl #impl_generics #crate_path::__bevy_semantics::SemanticComponent
+            for #ident #ty_generics #where_clause
+        {
+            const KIND: #crate_path::__bevy_semantics::Kind =
+                #crate_path::__bevy_semantics::kind!(#name);
+            const KIND_NAME: &'static str = #name;
+        }
+    })
+}
+
+#[cfg(not(feature = "semantics"))]
+fn expand_semantic_component(
+    input: &DeriveInput,
+    _crate_path: &proc_macro2::TokenStream,
+) -> Result<proc_macro2::TokenStream> {
+    if let Some(attribute) = input
+        .attrs
+        .iter()
+        .find(|attribute| attribute.path().is_ident("semantic"))
+    {
+        return Err(Error::new_spanned(
+            attribute,
+            "`#[semantic(...)]` requires the `bevy_behaviors/semantics` feature",
+        ));
+    }
+    Ok(quote!())
+}
+
+#[cfg(feature = "semantics")]
+fn parse_semantic_name(
+    attrs: &[Attribute],
+    fallback_span: proc_macro2::Span,
+) -> Result<(LitStr, bool)> {
+    let semantic = attrs
+        .iter()
+        .filter(|attribute| attribute.path().is_ident("semantic"))
+        .collect::<Vec<_>>();
+    let [attribute] = semantic.as_slice() else {
+        let message = if semantic.is_empty() {
+            "missing `#[semantic(kind = \"CanonicalName\")]` attribute"
+        } else {
+            "duplicate `semantic` attributes"
+        };
+        return Err(match semantic.first().copied() {
+            Some(attribute) => Error::new_spanned(attribute, message),
+            None => Error::new(fallback_span, message),
+        });
+    };
+
+    let mut name: Option<LitStr> = None;
+    let mut standalone = false;
+    attribute.parse_nested_meta(|meta| {
+        if meta.path.is_ident("standalone") {
+            if standalone {
+                return Err(meta.error("duplicate `standalone` marker"));
+            }
+            standalone = true;
+            return Ok(());
+        }
+        if !meta.path.is_ident("kind") {
+            return Err(meta.error("unknown semantic key; expected `kind` or `standalone`"));
+        }
+        if name.is_some() {
+            return Err(meta.error("duplicate `kind` key"));
+        }
+        name = Some(meta.value()?.parse()?);
+        Ok(())
+    })?;
+
+    let name = name.ok_or_else(|| {
+        Error::new_spanned(attribute, "missing `kind = \"CanonicalName\"` argument")
+    })?;
+    let canonical = name.value();
+    let canonical = canonical.trim();
+    if canonical.is_empty() {
+        return Err(Error::new(
+            name.span(),
+            "semantic kind name cannot be empty",
+        ));
+    }
+    Ok((LitStr::new(canonical, name.span()), standalone))
 }
 
 fn parse_behavior_policy(
@@ -398,5 +504,41 @@ fn combine_error(acc: &mut Option<Error>, error: Error) {
         existing.combine(error);
     } else {
         *acc = Some(error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "semantics")]
+    #[test]
+    fn semantic_feature_requires_identity() {
+        let input: DeriveInput = syn::parse_quote! {
+            struct Missing {
+                #[behavior_state]
+                state: BehaviorState,
+            }
+        };
+        let error = expand_semantic_component(&input, &quote!(::bevy_behaviors))
+            .expect_err("semantic identity should be required");
+        assert!(error.to_string().contains("missing `#[semantic"));
+    }
+
+    #[cfg(not(feature = "semantics"))]
+    #[test]
+    fn disabled_semantic_feature_rejects_semantic_attribute() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[semantic(kind = "Disabled")]
+            struct Disabled {
+                #[behavior_state]
+                state: BehaviorState,
+            }
+        };
+        let error = expand_semantic_component(&input, &quote!(::bevy_behaviors))
+            .expect_err("disabled semantics must not be ignored");
+        assert!(error
+            .to_string()
+            .contains("requires the `bevy_behaviors/semantics` feature"));
     }
 }

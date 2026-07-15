@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
 
 #[derive(Component, Clone, Debug, Behavior)]
+#[semantic(kind = "WaitFrames")]
 struct WaitFrames {
     remaining: u32,
     #[behavior_state]

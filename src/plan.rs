@@ -24,6 +24,10 @@ pub struct BehaviorEntry {
     /// Runtime type of the behavior component.
     pub type_id: core::any::TypeId,
 
+    /// Stable semantic identity of the behavior component.
+    #[cfg(feature = "semantics")]
+    pub kind: bevy_semantics::Kind,
+
     /// Byte offset in the plan's packed data.
     pub offset: u32,
 

@@ -15,6 +15,10 @@ categories = ["game-development"]
 [lib]
 proc-macro = true
 
+[features]
+default = []
+semantics = []
+
 [dependencies]
 proc-macro-crate = "3"
 proc-macro2 = "1"

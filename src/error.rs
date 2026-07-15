@@ -3,6 +3,14 @@ use thiserror::Error;
 /// Errors produced while building, decoding, or running a behavior plan.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum BehaviorError {
+    #[cfg(feature = "semantics")]
+    #[error("failed to register semantic component for behavior {type_name}: {source}")]
+    SemanticComponentRegistration {
+        type_name: &'static str,
+        #[source]
+        source: bevy_semantics::SemanticError,
+    },
+
     #[error("behavior policy string is not recognized: {value:?}")]
     InvalidBehaviorPolicy { value: String },
 

@@ -29,3 +29,7 @@ pub use state::{
 
 #[cfg(feature = "derive")]
 pub use bevy_behaviors_derive::Behavior;
+
+#[cfg(feature = "semantics")]
+#[doc(hidden)]
+pub use bevy_semantics as __bevy_semantics;

@@ -18,6 +18,10 @@ pub(crate) fn report_plan_failure(world: &mut World, entity: Entity, error: Beha
         (runtime.exit)(world, entity);
     }
 
+    record_plan_failure(world, entity, error);
+}
+
+fn record_plan_failure(world: &mut World, entity: Entity, error: BehaviorError) {
     if let Ok(mut entity_mut) = world.get_entity_mut(entity) {
         if let Some(mut plan) = entity_mut.get_mut::<Plan>() {
             plan.mark_failed();
@@ -57,7 +61,7 @@ fn apply_phase_enter(
     }
 
     let Some(phase) = definition.phases.get(phase_index).copied() else {
-        report_plan_failure(
+        record_plan_failure(
             world,
             entity,
             BehaviorError::InvalidPhaseIndex {
@@ -74,41 +78,46 @@ fn apply_phase_enter(
 
     for index in start..end {
         let Some(entry) = definition.behaviors.get(index) else {
-            report_plan_failure(
+            fail_phase_enter(
                 world,
                 entity,
                 BehaviorError::InvalidPhaseIndex {
                     index: phase_index,
                     len: definition.phases.len(),
                 },
+                entered,
             );
             return;
         };
         let Some(runtime) = definition.runtime.get(index) else {
-            report_plan_failure(
+            fail_phase_enter(
                 world,
                 entity,
                 BehaviorError::InvalidPhaseIndex {
                     index: phase_index,
                     len: definition.phases.len(),
                 },
+                entered,
             );
             return;
         };
         debug_assert_eq!(entry.type_id, runtime.type_id);
+        #[cfg(feature = "semantics")]
+        debug_assert_eq!(entry.kind, runtime.kind);
         let bytes_start = entry.offset as usize;
         let Some(bytes_end) = bytes_start.checked_add(entry.len as usize) else {
-            report_plan_failure(
+            fail_phase_enter(
                 world,
                 entity,
                 BehaviorError::ArithmeticOverflow {
                     operation: "locating a behavior payload",
                 },
+                entered,
             );
             return;
         };
         let Some(bytes) = definition.data.get(bytes_start..bytes_end) else {
-            report_plan_failure(
+            fail_phase_enter(
                 world,
                 entity,
                 BehaviorError::CodecBufferTooSmall {
@@ -116,19 +125,29 @@ fn apply_phase_enter(
                     needed: bytes_end,
                     available: definition.data.len(),
                 },
+                entered,
             );
             return;
         };
 
         if let Err(error) = (runtime.enter)(world, entity, bytes, BehaviorState::Start) {
-            for runtime in entered.into_iter().rev() {
-                (runtime.exit)(world, entity);
-            }
-            report_plan_failure(world, entity, error);
+            fail_phase_enter(world, entity, error, entered);
             return;
         }
         entered.push(*runtime);
     }
+}
+
+fn fail_phase_enter(
+    world: &mut World,
+    entity: Entity,
+    error: BehaviorError,
+    entered: SmallVec<[BehaviorRuntimeInfo; 8]>,
+) {
+    for runtime in entered.into_iter().rev() {
+        (runtime.exit)(world, entity);
+    }
+    record_plan_failure(world, entity, error);
 }
 
 pub(super) struct ApplyPhaseExit {
@@ -160,6 +179,8 @@ impl Command for ApplyPhaseExit {
                 return;
             };
             debug_assert_eq!(entry.type_id, runtime.type_id);
+            #[cfg(feature = "semantics")]
+            debug_assert_eq!(entry.kind, runtime.kind);
             (runtime.exit)(world, self.entity);
         }
     }

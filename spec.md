@@ -22,13 +22,14 @@ The crate does not provide:
 
 - AI policy or decision making
 - a save-file format or schema migration
-- stable cross-build behavior identifiers
+- persistence of packed behavior payloads
 - reflection-driven execution
 - automatic behavior ticking
 - synchronization or locking between behaviors
 
 `TypeId` and encoded `Entity` values are runtime-local. Packed plan data is not
-a persistence format.
+a persistence format. With semantic integration, `Kind` is stable across
+builds, but that does not make the surrounding plan representation persistent.
 
 ## Behavior Contract
 
@@ -61,6 +62,16 @@ The optional type attribute is:
 ```
 
 The default policy is `state_based`.
+
+With the default `semantics` feature, a derived behavior must also declare:
+
+```rust
+#[semantic(kind = "MoveTo")]
+```
+
+The derive generates `SemanticComponent` automatically. Manual behavior
+implementations must implement that trait themselves. `PlanBuilder` accepts
+only `Behavior + SemanticComponent` while the feature is enabled.
 
 ## Lifecycle States
 
@@ -147,6 +158,10 @@ Plan definition fields are private. Callers inspect them through:
 
 `behavior_bytes_mut` uses copy-on-write and is intended for controlled runtime
 patching. The caller must preserve the codec format.
+
+Behavior metadata retains both runtime-local `TypeId` and stable `Kind` when
+semantic integration is enabled. It never contains Bevy `ComponentId`, which
+is world-local.
 
 ## Building Plans
 

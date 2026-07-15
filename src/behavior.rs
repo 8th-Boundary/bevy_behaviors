@@ -32,9 +32,23 @@ pub trait Behavior: Component<Mutability = Mutable> + Send + Sync + 'static {
     fn set_state(&mut self, state: BehaviorState);
 }
 
+#[cfg(feature = "semantics")]
+pub(crate) trait RuntimeBehavior: Behavior + bevy_semantics::SemanticComponent {}
+
+#[cfg(feature = "semantics")]
+impl<T> RuntimeBehavior for T where T: Behavior + bevy_semantics::SemanticComponent {}
+
+#[cfg(not(feature = "semantics"))]
+pub(crate) trait RuntimeBehavior: Behavior {}
+
+#[cfg(not(feature = "semantics"))]
+impl<T> RuntimeBehavior for T where T: Behavior {}
+
 #[derive(Clone, Copy)]
 pub(crate) struct BehaviorRuntimeInfo {
     pub type_id: TypeId,
+    #[cfg(feature = "semantics")]
+    pub kind: bevy_semantics::Kind,
     pub enter: fn(&mut World, Entity, &[u8], BehaviorState) -> Result<(), BehaviorError>,
     pub exit: fn(&mut World, Entity),
 }
@@ -43,10 +57,12 @@ impl BehaviorRuntimeInfo {
     #[inline]
     pub fn of<T>() -> Self
     where
-        T: Behavior,
+        T: RuntimeBehavior,
     {
         Self {
             type_id: TypeId::of::<T>(),
+            #[cfg(feature = "semantics")]
+            kind: T::KIND,
             enter: enter_behavior::<T>,
             exit: exit_behavior::<T>,
         }
@@ -61,14 +77,25 @@ fn enter_behavior<T>(
     state: BehaviorState,
 ) -> Result<(), BehaviorError>
 where
-    T: Behavior,
+    T: RuntimeBehavior,
 {
-    let Ok(mut entity) = world.get_entity_mut(entity) else {
+    if world.get_entity(entity).is_err() {
         return Ok(());
-    };
+    }
+
+    #[cfg(feature = "semantics")]
+    bevy_semantics::SemanticWorldExt::try_register_semantic_component::<T>(world).map_err(
+        |source| BehaviorError::SemanticComponentRegistration {
+            type_name: core::any::type_name::<T>(),
+            source,
+        },
+    )?;
 
     let mut value = T::decode(bytes)?;
     value.set_state(state);
+    let Ok(mut entity) = world.get_entity_mut(entity) else {
+        return Ok(());
+    };
     if let Some(mut existing) = entity.get_mut::<T>() {
         *existing = value;
     } else {
@@ -80,7 +107,7 @@ where
 #[inline]
 fn exit_behavior<T>(world: &mut World, entity: Entity)
 where
-    T: Behavior,
+    T: RuntimeBehavior,
 {
     let Ok(mut entity) = world.get_entity_mut(entity) else {
         return;
@@ -100,7 +127,7 @@ where
 
 pub(crate) fn behavior_runtime_info<T>() -> BehaviorRuntimeInfo
 where
-    T: Behavior,
+    T: RuntimeBehavior,
 {
     BehaviorRuntimeInfo::of::<T>()
 }

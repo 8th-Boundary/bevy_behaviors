@@ -7,6 +7,17 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Added default semantic identity integration for behaviors, including derive-generated `SemanticComponent` implementations and stable `Kind` metadata in plans.
+- Added automatic world-local `Kind`/`ComponentId` registration on first phase entry and optional explicit prewarming.
+- Added semantic registration failures to the recoverable plan failure model.
+
+### Changed
+
+- Phase-entry failures now unwind exactly the behaviors that entered instead of exiting the whole phase twice.
+- `TypeId` remains in plan metadata alongside `Kind`; world-local `ComponentId` values are never stored in plans.
+
 ## [0.1.0] - 2026-06-21
 
 ### Added
