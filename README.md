@@ -214,6 +214,21 @@ plan entry matches the compile-time behavior identity and that first entry
 registers the component automatically. The visual examples show the number of
 world-local semantic behavior mappings populated by the running plans.
 
+### Latest Criterion Results
+
+Default configuration: 1,024 entities, eight phases, one to four behaviors per
+phase, and 32 updates per steady-state sample.
+
+| Benchmark | Time |
+| --- | --- |
+| App construction | `643.87 us - 649.74 us` |
+| Scene preparation | `1.8599 ms - 1.8695 ms` |
+| Batch spawn | `145.48 us - 148.25 us` |
+| 32 steady-state updates | `2.6262 ms - 2.6737 ms` |
+| First activation, automatic semantics | `1.1715 ms - 1.1883 ms` |
+| First activation, semantics prewarmed | `1.1407 ms - 1.1548 ms` |
+| First activation, components preloaded | `772.08 us - 782.94 us` |
+
 ## Development
 
 From the workspace root:
