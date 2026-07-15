@@ -71,7 +71,7 @@ fn build_app_with_startup(config: &config::BenchConfig, include_startup: bool) -
     app.insert_resource(stats::BenchStats::default());
     app.add_plugins(BehaviorsPlugin);
     if include_startup {
-        app.add_systems(Startup, scene::setup_bench_world);
+        app.add_systems(Startup, setup_bench_world_silent);
     }
     app.add_systems(
         Update,
@@ -88,6 +88,12 @@ fn build_app_with_startup(config: &config::BenchConfig, include_startup: bool) -
     );
 
     app
+}
+
+fn setup_bench_world_silent(world: &mut World) {
+    let config = *world.resource::<config::BenchConfig>();
+    let setup = scene::prepare_bench_setup(&config).expect("failed to prepare benchmark scene");
+    world.spawn_batch(setup.bundles);
 }
 
 fn bench_loop_updates(c: &mut Criterion, config: &config::BenchConfig) {

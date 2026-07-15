@@ -1,7 +1,6 @@
 use bevy_ecs::component::{Component, Mutable};
 use bevy_ecs::entity::Entity;
 use bevy_ecs::prelude::World;
-use core::any::TypeId;
 
 use crate::error::BehaviorError;
 use crate::state::{BehaviorPolicy, BehaviorState};
@@ -46,9 +45,6 @@ impl<T> RuntimeBehavior for T where T: Behavior {}
 
 #[derive(Clone, Copy)]
 pub(crate) struct BehaviorRuntimeInfo {
-    pub type_id: TypeId,
-    #[cfg(feature = "semantics")]
-    pub kind: bevy_semantics::Kind,
     pub enter: fn(&mut World, Entity, &[u8], BehaviorState) -> Result<(), BehaviorError>,
     pub exit: fn(&mut World, Entity),
 }
@@ -60,9 +56,6 @@ impl BehaviorRuntimeInfo {
         T: RuntimeBehavior,
     {
         Self {
-            type_id: TypeId::of::<T>(),
-            #[cfg(feature = "semantics")]
-            kind: T::KIND,
             enter: enter_behavior::<T>,
             exit: exit_behavior::<T>,
         }

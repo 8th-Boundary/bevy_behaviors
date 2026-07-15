@@ -101,9 +101,6 @@ fn apply_phase_enter(
             );
             return;
         };
-        debug_assert_eq!(entry.type_id, runtime.type_id);
-        #[cfg(feature = "semantics")]
-        debug_assert_eq!(entry.kind, runtime.kind);
         let bytes_start = entry.offset as usize;
         let Some(bytes_end) = bytes_start.checked_add(entry.len as usize) else {
             fail_phase_enter(
@@ -172,15 +169,12 @@ impl Command for ApplyPhaseExit {
         let end = phase.end as usize;
 
         for index in start..end {
-            let Some(entry) = self.definition.behaviors.get(index) else {
+            if self.definition.behaviors.get(index).is_none() {
                 return;
-            };
+            }
             let Some(runtime) = self.definition.runtime.get(index) else {
                 return;
             };
-            debug_assert_eq!(entry.type_id, runtime.type_id);
-            #[cfg(feature = "semantics")]
-            debug_assert_eq!(entry.kind, runtime.kind);
             (runtime.exit)(world, self.entity);
         }
     }
