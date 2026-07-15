@@ -209,7 +209,10 @@ cargo bench -p bevy_behaviors --bench stress
 ```
 
 `minimal` is headless. The `basic` and `stress` examples require a
-graphics-capable environment.
+graphics-capable environment. `minimal` verifies that the kind stored in each
+plan entry matches the compile-time behavior identity and that first entry
+registers the component automatically. The visual examples show the number of
+world-local semantic behavior mappings populated by the running plans.
 
 ## Development
 

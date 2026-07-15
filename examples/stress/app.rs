@@ -252,10 +252,15 @@ fn update_visual_entity_controls(
 
 fn refresh_visual_entity_controls_text(
     population: Res<scene::VisualPopulation>,
+    semantic_components: Res<bevy_semantics::SemanticComponents>,
     mut text_query: Query<&mut Text, With<VisualEntityCountText>>,
 ) {
     if let Ok(mut text) = text_query.single_mut() {
-        text.0 = format!("Active cubes: {}", population.len());
+        text.0 = format!(
+            "Active cubes: {}\nSemantic behavior kinds: {}",
+            population.len(),
+            semantic_components.len()
+        );
     }
 }
 
@@ -350,6 +355,8 @@ fn mark_dirty_range(dirty_chunks: &mut Vec<usize>, start: usize, end: usize) {
 }
 
 pub(crate) fn run() {
+    behaviors::verify_semantic_identities();
+
     let config = config::BenchConfig::from_env_with_default_entities(
         "cargo run -p bevy_behaviors --example stress",
         scene::VISUAL_ENTITY_COUNT,

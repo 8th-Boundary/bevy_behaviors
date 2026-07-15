@@ -18,6 +18,8 @@ enum PostSet {
 }
 
 pub fn run() {
+    behaviors::verify_semantic_identities();
+
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {

@@ -3,6 +3,7 @@ use std::fmt;
 
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
+use bevy_semantics::SemanticComponents;
 
 use super::behaviors::{Rotate, Scale, Tint, Translate};
 use super::scene::{DemoCube, PrimaryDemoCube};
@@ -173,7 +174,7 @@ pub(crate) fn update_hud(
         With<PrimaryDemoCube>,
     >,
     cube_count_query: Query<Entity, With<DemoCube>>,
-    materials: Res<Assets<StandardMaterial>>,
+    (materials, semantic_components): (Res<Assets<StandardMaterial>>, Res<SemanticComponents>),
     tracker: Res<PlanTracker>,
     mut panel_query: Query<&mut BackgroundColor, With<HudPanel>>,
     mut text_query: Query<&mut Text, With<HudText>>,
@@ -207,6 +208,7 @@ pub(crate) fn update_hud(
             rotate,
             scale,
             tint,
+            semantic_components.len(),
             &tracker,
         );
     }
@@ -222,6 +224,7 @@ fn build_hud_text(
     rotate: Option<&Rotate>,
     scale: Option<&Scale>,
     tint: Option<&Tint>,
+    semantic_component_count: usize,
     tracker: &PlanTracker,
 ) -> String {
     let mut lines = Vec::with_capacity(24);
@@ -243,6 +246,9 @@ fn build_hud_text(
         plan.progress().error
     ));
     lines.push(format!("Instances: {}", cube_count));
+    lines.push(format!(
+        "Semantic behavior kinds registered: {semantic_component_count}"
+    ));
     lines.push(String::new());
     lines.push("Primary cube".to_string());
     lines.push(format!("  Position: {}", fmt_vec3(transform.translation)));

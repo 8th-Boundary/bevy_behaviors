@@ -2,6 +2,9 @@ use std::any::TypeId;
 
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
+use bevy_semantics::{kind, Kind, SemanticComponent, SemanticComponents};
+
+const WAIT_FRAMES_KIND: Kind = kind!("WaitFrames");
 
 #[derive(Component, Clone, Debug, Behavior)]
 #[semantic(kind = "WaitFrames")]
@@ -71,19 +74,34 @@ fn build_plan() -> Result<Plan, BehaviorError> {
 }
 
 fn main() {
+    let plan = build_plan().expect("behavior plan must be valid");
+    assert_eq!(WaitFrames::KIND, WAIT_FRAMES_KIND);
+    assert!(plan
+        .behaviors()
+        .iter()
+        .all(|entry| entry.kind == WAIT_FRAMES_KIND));
+
     let mut app = App::new();
     app.add_plugins(BehaviorsPlugin)
         .add_systems(Update, tick_wait_frames);
 
-    let entity = app
-        .world_mut()
-        .spawn(build_plan().expect("behavior plan must be valid"))
-        .id();
+    assert!(app.world().get_resource::<SemanticComponents>().is_none());
+
+    let entity = app.world_mut().spawn(plan).id();
+    let mut semantic_component_registered = false;
 
     for _ in 0..8 {
         app.update();
+
+        semantic_component_registered |= app
+            .world()
+            .resource::<SemanticComponents>()
+            .component_id_of::<WaitFrames>()
+            .is_some();
+
         if app.world().entity(entity).get::<Plan>().unwrap().state() == PlanState::Success {
-            println!("plan completed successfully");
+            assert!(semantic_component_registered);
+            println!("plan completed; WaitFrames was registered automatically");
             return;
         }
     }

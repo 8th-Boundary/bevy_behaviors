@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
 use bevy_behaviors_derive::Behavior;
+use bevy_semantics::{kind, Kind, SemanticComponent};
 
 use super::util::{fmt_color, fmt_vec3, fmt_yaw_deg};
 
@@ -12,6 +13,18 @@ pub(crate) use systems::{
     refresh_active_behaviors, rotate_system, scale_system, sync_tint_materials, tint_system,
     translate_system, update_active_behaviors, update_all_behaviors,
 };
+
+pub(crate) const TRANSLATE_KIND: Kind = kind!("Translate");
+pub(crate) const ROTATE_KIND: Kind = kind!("Rotate");
+pub(crate) const SCALE_KIND: Kind = kind!("Scale");
+pub(crate) const TINT_KIND: Kind = kind!("Tint");
+
+pub(crate) fn verify_semantic_identities() {
+    assert_eq!(Translate::KIND, TRANSLATE_KIND);
+    assert_eq!(Rotate::KIND, ROTATE_KIND);
+    assert_eq!(Scale::KIND, SCALE_KIND);
+    assert_eq!(Tint::KIND, TINT_KIND);
+}
 
 #[derive(Component, Clone, Debug, Behavior)]
 #[behavior_policy = "state_based"]
