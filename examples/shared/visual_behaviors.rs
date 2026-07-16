@@ -11,7 +11,7 @@ mod systems;
 #[allow(unused_imports)]
 pub(crate) use systems::{
     refresh_active_behaviors, rotate_system, scale_system, sync_tint_materials, tint_system,
-    translate_system, update_active_behaviors, update_all_behaviors,
+    translate_system, update_active_behaviors, update_all_behaviors, ActiveBehaviors,
 };
 
 semantic_kinds! {
@@ -147,18 +147,20 @@ pub(crate) struct Tint {
     start: [f32; 4],
     current: [f32; 4],
     end: [f32; 4],
-    speed: f32,
+    duration: f32,
+    elapsed: f32,
     #[behavior_state]
     state: BehaviorState,
 }
 
 impl Tint {
-    pub(crate) fn new(start: Color, end: Color, speed: f32) -> Self {
+    pub(crate) fn new(start: Color, end: Color, duration: f32) -> Self {
         Self {
             start: color_to_linear_array(start),
             current: color_to_linear_array(start),
             end: color_to_linear_array(end),
-            speed,
+            duration,
+            elapsed: 0.0,
             state: BehaviorState::Inactive,
         }
     }
@@ -177,11 +179,11 @@ impl Tint {
     #[allow(dead_code)]
     pub(crate) fn describe(&self) -> String {
         format!(
-            "{:<8} {} -> {}  @ {:.2} blend/s",
+            "{:<8} {} -> {}  over {:.2}s",
             self.state,
             fmt_color(linear_array_to_color(self.start)),
             fmt_color(linear_array_to_color(self.end)),
-            self.speed
+            self.duration
         )
     }
 }

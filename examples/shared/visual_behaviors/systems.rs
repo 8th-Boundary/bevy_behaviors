@@ -72,6 +72,12 @@ pub(crate) struct ActiveBehaviors(u8);
 
 impl ActiveBehaviors {
     #[inline]
+    #[allow(dead_code)]
+    pub(crate) const fn len(self) -> u32 {
+        self.0.count_ones()
+    }
+
+    #[inline]
     fn from_states(
         translate: BehaviorState,
         rotate: BehaviorState,
@@ -213,22 +219,17 @@ fn advance_tint(
         return;
     }
 
-    let step = (tint.speed * delta).clamp(0.0, 1.0);
-    let next = [
-        tint.current[0] + (tint.end[0] - tint.current[0]) * step,
-        tint.current[1] + (tint.end[1] - tint.current[1]) * step,
-        tint.current[2] + (tint.end[2] - tint.current[2]) * step,
-        tint.current[3] + (tint.end[3] - tint.current[3]) * step,
+    let duration = tint.duration.max(f32::EPSILON);
+    tint.elapsed = (tint.elapsed + delta.max(0.0)).min(duration);
+    let progress = tint.elapsed / duration;
+    tint.current = [
+        tint.start[0] + (tint.end[0] - tint.start[0]) * progress,
+        tint.start[1] + (tint.end[1] - tint.start[1]) * progress,
+        tint.start[2] + (tint.end[2] - tint.start[2]) * progress,
+        tint.start[3] + (tint.end[3] - tint.start[3]) * progress,
     ];
 
-    let error = (next[0] - tint.end[0]).abs()
-        + (next[1] - tint.end[1]).abs()
-        + (next[2] - tint.end[2]).abs()
-        + (next[3] - tint.end[3]).abs();
-
-    tint.current = next;
-
-    if error <= EPSILON {
+    if tint.elapsed >= duration {
         tint.current = tint.end;
         tint.state = BehaviorState::Success;
     }

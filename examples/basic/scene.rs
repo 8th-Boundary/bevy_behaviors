@@ -394,7 +394,7 @@ fn append_demo_phase(
     scale_speed: f32,
     tint: &mut Color,
     tint_end: Color,
-    tint_speed: f32,
+    tint_duration: f32,
 ) -> Result<(), BehaviorError> {
     builder.begin_phase()?;
     builder.push_behavior(&Translate::new(
@@ -404,7 +404,7 @@ fn append_demo_phase(
     ))?;
     builder.push_behavior(&Rotate::new(*rotation, rotation_end, rotation_speed))?;
     builder.push_behavior(&Scale::new(*scale, scale_end, scale_speed))?;
-    builder.push_behavior(&Tint::new(*tint, tint_end, tint_speed))?;
+    builder.push_behavior(&Tint::new(*tint, tint_end, tint_duration))?;
     builder.end_phase()?;
 
     *translation = translation_end;

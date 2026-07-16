@@ -13,6 +13,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Added automatic world-local `Kind`/`ComponentId` registration on first phase entry and complete behavior prewarming extensions.
 - Added a namespaced compile-time behavior ontology, bulk schema registration, Cartesian policy classification, and automatic type/policy edges.
 - Added semantic registration failures to the recoverable plan failure model.
+- Made stress-demo phases duration-normalized and visibly active, with linear tint interpolation and truthful plan/behavior activity counters.
 
 ### Changed
 

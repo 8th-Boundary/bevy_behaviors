@@ -230,6 +230,11 @@ world-local semantic behavior mappings populated by the running plans. The
 visual examples declare their kinds with `semantic_kinds!`, bulk-register the
 generated descriptor slice, and prewarm their behavior ontology.
 
+The stress visualization gives every phase a visible translation and targets
+all selected behaviors to the same randomized 1.5–3.0 second duration. Its HUD
+reports total cubes, active plans, animating cubes, and active behavior entries
+separately; “cubes” is population, not an activity count.
+
 ### Latest Criterion Results
 
 Default configuration: 1,024 entities, eight phases, one to four behaviors per

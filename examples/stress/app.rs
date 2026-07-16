@@ -66,7 +66,10 @@ impl Plugin for VisualEntityControlsPlugin {
         app.add_systems(Startup, setup_visual_entity_controls)
             .add_systems(PostStartup, scene::seed_visual_population)
             .add_systems(Update, update_visual_entity_controls)
-            .add_systems(PostUpdate, refresh_visual_entity_controls_text);
+            .add_systems(
+                PostUpdate,
+                refresh_visual_entity_controls_text.after(BehaviorsSet::Advance),
+            );
     }
 }
 
@@ -173,7 +176,7 @@ fn setup_visual_entity_controls(mut commands: Commands, config: Res<config::Benc
             ));
 
             parent.spawn((
-                Text::new(format!("Active cubes: {}", config.entities)),
+                Text::new(format!("Cubes: {}", config.entities)),
                 TextFont {
                     font_size: FontSize::Px(15.0),
                     ..default()
@@ -253,11 +256,24 @@ fn update_visual_entity_controls(
 fn refresh_visual_entity_controls_text(
     population: Res<scene::VisualPopulation>,
     semantic_components: Res<bevy_semantics::SemanticComponents>,
+    activity: Query<(&Plan, Option<&behaviors::ActiveBehaviors>), With<scene::DemoCube>>,
     mut text_query: Query<&mut Text, With<VisualEntityCountText>>,
 ) {
+    let mut active_plans = 0usize;
+    let mut animating_cubes = 0usize;
+    let mut active_entries = 0usize;
+    for (plan, active) in &activity {
+        active_plans += usize::from(plan.state().is_active());
+        if let Some(active) = active {
+            let count = active.len() as usize;
+            animating_cubes += usize::from(count > 0);
+            active_entries += count;
+        }
+    }
+
     if let Ok(mut text) = text_query.single_mut() {
         text.0 = format!(
-            "Active cubes: {}\nSemantic behavior kinds: {}",
+            "Cubes: {}\nActive plans: {active_plans}\nAnimating cubes: {animating_cubes}\nActive behavior entries: {active_entries}\nSemantic behavior kinds: {}",
             population.len(),
             semantic_components.len()
         );

@@ -28,7 +28,6 @@ impl VisualPhaseState {
 
 #[derive(Clone, Copy)]
 enum VisualKind {
-    Translate,
     Rotate,
     Scale,
     Tint,
@@ -100,48 +99,35 @@ fn fill_visual_phase_entries(
     entries.clear();
 
     let mut rng = SplitMix64::new(seed_for(entity_index, phase_index, generation));
-    let mut kinds = [
-        VisualKind::Translate,
-        VisualKind::Rotate,
-        VisualKind::Scale,
-        VisualKind::Tint,
-    ];
+    let phase_duration = rng.next_f32(1.5, 3.0);
+    let mut kinds = [VisualKind::Rotate, VisualKind::Scale, VisualKind::Tint];
     rng.shuffle(&mut kinds);
 
     let phase_origin = state.translation;
     let movement_target = random_visual_target(entity_index, phase_index, phase_origin, &mut rng);
-    let count = 1 + rng.next_usize(kinds.len());
+    entries.push(VisualEntry::Translate(make_visual_translate(
+        state.translation,
+        movement_target,
+        phase_duration,
+    )));
+    state.translation = movement_target;
 
-    for (slot, kind) in kinds.into_iter().take(count).enumerate() {
+    let extra_count = rng.next_usize(kinds.len() + 1);
+    for (slot, kind) in kinds.into_iter().take(extra_count).enumerate() {
         entries.push(match kind {
-            VisualKind::Translate => {
-                let (entry, next) = make_visual_translate(
-                    entity_index,
-                    phase_index,
-                    slot,
-                    state.translation,
-                    movement_target,
-                    &mut rng,
-                );
-                state.translation = next;
-                VisualEntry::Translate(entry)
-            }
             VisualKind::Rotate => {
                 let (entry, next) = make_visual_rotate(
-                    entity_index,
-                    phase_index,
-                    slot,
                     phase_origin,
                     movement_target,
                     state.rotation,
+                    phase_duration,
                     &mut rng,
                 );
                 state.rotation = next;
                 VisualEntry::Rotate(entry)
             }
             VisualKind::Scale => {
-                let (entry, next) =
-                    make_visual_scale(entity_index, phase_index, slot, state.scale, &mut rng);
+                let (entry, next) = make_visual_scale(state.scale, phase_duration, &mut rng);
                 state.scale = next;
                 VisualEntry::Scale(entry)
             }
@@ -152,6 +138,7 @@ fn fill_visual_phase_entries(
                     slot,
                     state.tint,
                     base_color,
+                    phase_duration,
                     &mut rng,
                 );
                 state.tint = next;
@@ -161,47 +148,25 @@ fn fill_visual_phase_entries(
     }
 }
 
-fn make_visual_translate(
-    entity_index: usize,
-    phase_index: usize,
-    slot: usize,
-    start: Vec3,
-    end: Vec3,
-    rng: &mut SplitMix64,
-) -> (Translate, Vec3) {
-    let speed = rng.next_f32(0.95, 2.15)
-        + (entity_index % 5) as f32 * 0.03
-        + phase_index as f32 * 0.04
-        + slot as f32 * 0.02;
-    (Translate::new(start, end, speed), end)
+fn make_visual_translate(start: Vec3, end: Vec3, duration: f32) -> Translate {
+    Translate::new(start, end, rate_for_duration(start.distance(end), duration))
 }
 
 fn make_visual_rotate(
-    entity_index: usize,
-    phase_index: usize,
-    slot: usize,
     origin: Vec3,
     target: Vec3,
     start: Quat,
+    duration: f32,
     rng: &mut SplitMix64,
 ) -> (Rotate, Quat) {
     let end = rotation_towards_point(origin, target, start)
         * Quat::from_rotation_x(rng.next_f32(-14.0, 14.0).to_radians())
         * Quat::from_rotation_z(rng.next_f32(-14.0, 14.0).to_radians());
-    let speed = rng.next_f32(8.0, 22.0)
-        + (entity_index % 9) as f32 * 0.25
-        + phase_index as f32 * 0.20
-        + slot as f32 * 0.15;
+    let speed = rate_for_duration(start.angle_between(end).to_degrees(), duration);
     (Rotate::new(start, end, speed), end)
 }
 
-fn make_visual_scale(
-    _entity_index: usize,
-    _phase_index: usize,
-    _slot: usize,
-    start: Vec3,
-    rng: &mut SplitMix64,
-) -> (Scale, Vec3) {
+fn make_visual_scale(start: Vec3, duration: f32, rng: &mut SplitMix64) -> (Scale, Vec3) {
     let x_factor = 1.0 + signed_offset(rng, 0.10, 0.22);
     let y_factor = 1.0 + signed_offset(rng, 0.10, 0.22);
     let z_factor = 1.0 + signed_offset(rng, 0.10, 0.22);
@@ -210,10 +175,8 @@ fn make_visual_scale(
         (start.y * y_factor).clamp(0.45, 1.85),
         (start.z * z_factor).clamp(0.45, 1.85),
     );
-    (
-        Scale::new(start, target, rng.next_f32(0.035, 0.085)),
-        target,
-    )
+    let speed = rate_for_duration(start.distance(target), duration);
+    (Scale::new(start, target, speed), target)
 }
 
 fn make_visual_tint(
@@ -222,6 +185,7 @@ fn make_visual_tint(
     slot: usize,
     start: Color,
     base_color: Color,
+    duration: f32,
     rng: &mut SplitMix64,
 ) -> (Tint, Color) {
     let base = base_color.to_srgba();
@@ -252,7 +216,12 @@ fn make_visual_tint(
             .clamp(0.06, 0.98),
         1.0,
     );
-    (Tint::new(start, end, rng.next_f32(0.18, 0.42)), end)
+    (Tint::new(start, end, duration), end)
+}
+
+#[inline]
+fn rate_for_duration(distance: f32, duration: f32) -> f32 {
+    distance / duration.max(f32::EPSILON)
 }
 
 fn random_visual_target(
