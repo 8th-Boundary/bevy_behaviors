@@ -163,6 +163,18 @@ Behavior metadata retains both runtime-local `TypeId` and stable `Kind` when
 semantic integration is enabled. It never contains Bevy `ComponentId`, which
 is world-local.
 
+With semantic integration enabled, the runtime ontology contains:
+
+- the compile-time `BEHAVIOR_SEMANTIC_KINDS` declaration group
+- `STATE_BASED_POLICY is_a BEHAVIOR_POLICY`
+- `COMPOSITION_BASED_POLICY is_a BEHAVIOR_POLICY`
+- `USES_POLICY is_a Relation`
+- each concrete behavior kind `is_a BEHAVIOR`
+- each concrete behavior kind `USES_POLICY` its declared policy kind
+
+Schema declarations are registered in bulk. The two policy taxonomy edges are
+the Cartesian product of the policy lane, `is_a`, and `BEHAVIOR_POLICY`.
+
 ## Building Plans
 
 `PlanBuilder` is the only supported plan-construction path.
@@ -196,6 +208,7 @@ Builder invariants:
 - `PlanCompletionQueue`
 - `PlanFailureQueue`
 - a wrapping internal plan clock
+- `SemanticsPlugin` and the behavior ontology when the `semantics` feature is enabled
 
 Schedule flow:
 

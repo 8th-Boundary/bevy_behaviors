@@ -4,8 +4,8 @@ use thiserror::Error;
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum BehaviorError {
     #[cfg(feature = "semantics")]
-    #[error("failed to register semantic component for behavior {type_name}: {source}")]
-    SemanticComponentRegistration {
+    #[error("failed to register semantics for behavior {type_name}: {source}")]
+    SemanticRegistration {
         type_name: &'static str,
         #[source]
         source: bevy_semantics::SemanticError,

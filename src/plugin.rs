@@ -28,6 +28,15 @@ pub struct BehaviorsPlugin;
 
 impl Plugin for BehaviorsPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(feature = "semantics")]
+        {
+            if !app.is_plugin_added::<bevy_semantics::SemanticsPlugin>() {
+                app.add_plugins(bevy_semantics::SemanticsPlugin);
+            }
+            crate::semantics::ensure_behavior_schema(app.world_mut())
+                .expect("the built-in behavior semantic schema must be valid");
+        }
+
         app.init_resource::<PlanClock>()
             .init_resource::<PlanWorkQueue>()
             .init_resource::<PlanCompletionQueue>()

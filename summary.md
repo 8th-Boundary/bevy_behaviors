@@ -29,6 +29,7 @@ system scheduling determines whether behavior systems execute in parallel.
 - `src/plan.rs`: plan storage, builder, queues, and phase progression
 - `src/state.rs`: lifecycle enums and transition batching
 - `src/plugin.rs`: Bevy schedule integration
+- `src/semantics.rs`: compile-time behavior ontology and registration extensions
 - `bevy_behaviors_derive/src/lib.rs`: `#[derive(Behavior)]`
 - `tests/runtime.rs`: executable lifecycle examples and regression tests
 - `examples/basic.rs`: visual walkthrough
@@ -77,6 +78,17 @@ Before decoding, phase entry registers the behavior's stable `Kind` and
 `TypeId` with the semantic registry and binds the `Kind` to the current
 world's `ComponentId`. Registration is idempotent and world-local. Plans retain
 `Kind` and `TypeId`, but never retain `ComponentId`.
+
+`BehaviorsPlugin` also installs `SemanticsPlugin` and bulk-registers the
+compile-time `BEHAVIOR_SEMANTIC_KINDS` schema. The schema classifies both policy
+kinds with a Cartesian edge addition. Each concrete behavior is then linked to
+`BEHAVIOR` and to `policy_kind(T::POLICY)` through `USES_POLICY`.
+
+Applications can prewarm that complete mapping with:
+
+```rust
+app.register_semantic_behavior::<MoveTo>();
+```
 
 ## Building a Plan
 

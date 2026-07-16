@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
-use bevy_semantics::SemanticAppExt;
 use criterion::{black_box, BatchSize, BenchmarkId, Criterion, Throughput};
 
 #[path = "../examples/stress/behaviors.rs"]
@@ -19,6 +18,8 @@ mod util;
 const FRAMES_PER_SAMPLE: usize = 32;
 
 fn main() {
+    behaviors::verify_semantic_identities();
+
     let config = config::BenchConfig::from_env("cargo bench -p bevy_behaviors --bench stress");
 
     println!(
@@ -57,10 +58,7 @@ fn build_activation_app(config: &config::BenchConfig) -> App {
 
 fn build_prewarmed_activation_app(config: &config::BenchConfig) -> App {
     let mut app = build_activation_app(config);
-    app.register_semantic_component::<behaviors::Translate>()
-        .register_semantic_component::<behaviors::Rotate>()
-        .register_semantic_component::<behaviors::Scale>()
-        .register_semantic_component::<behaviors::Tint>();
+    behaviors::register_stress_semantics(&mut app);
     app
 }
 

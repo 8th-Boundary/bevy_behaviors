@@ -2,7 +2,7 @@ use std::any::TypeId;
 
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
-use bevy_semantics::{kind, Kind, SemanticComponent, SemanticComponents};
+use bevy_semantics::{kind, Kind, SemanticComponent, SemanticComponents, Semantics};
 
 const WAIT_FRAMES_KIND: Kind = kind!("WaitFrames");
 
@@ -85,7 +85,7 @@ fn main() {
     app.add_plugins(BehaviorsPlugin)
         .add_systems(Update, tick_wait_frames);
 
-    assert!(app.world().get_resource::<SemanticComponents>().is_none());
+    assert!(app.world().resource::<SemanticComponents>().is_empty());
 
     let entity = app.world_mut().spawn(plan).id();
     let mut semantic_component_registered = false;
@@ -101,7 +101,13 @@ fn main() {
 
         if app.world().entity(entity).get::<Plan>().unwrap().state() == PlanState::Success {
             assert!(semantic_component_registered);
-            println!("plan completed; WaitFrames was registered automatically");
+            let semantics = app.world().resource::<Semantics>();
+            assert!(semantics.is_a(WaitFrames::KIND, BEHAVIOR));
+            assert_eq!(
+                semantics.targets(WaitFrames::KIND, USES_POLICY),
+                vec![STATE_BASED_POLICY]
+            );
+            println!("plan completed; WaitFrames and its policy were registered automatically");
             return;
         }
     }

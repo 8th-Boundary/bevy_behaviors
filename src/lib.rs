@@ -11,6 +11,8 @@ mod codec;
 mod error;
 mod plan;
 mod plugin;
+#[cfg(feature = "semantics")]
+mod semantics;
 mod state;
 
 pub mod prelude;
@@ -23,6 +25,11 @@ pub use plan::{
     PlanFailure, PlanFailureQueue, PlanState, PlanWorkQueue,
 };
 pub use plugin::{BehaviorsPlugin, BehaviorsSet};
+#[cfg(feature = "semantics")]
+pub use semantics::{
+    policy_kind, BehaviorSemanticAppExt, BehaviorSemanticWorldExt, BEHAVIOR, BEHAVIOR_POLICY,
+    BEHAVIOR_SEMANTIC_KINDS, COMPOSITION_BASED_POLICY, STATE_BASED_POLICY, USES_POLICY,
+};
 pub use state::{
     BehaviorPolicy, BehaviorState, BehaviorTransition, BehaviorTransitionBatch, PhaseStatus,
 };

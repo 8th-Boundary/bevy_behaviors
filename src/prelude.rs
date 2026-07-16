@@ -4,3 +4,9 @@ pub use crate::{
     BehaviorsPlugin, BehaviorsSet, Phase, PhaseProgress, PhaseState, PhaseStatus, Plan,
     PlanBuilder, PlanCompletionQueue, PlanFailure, PlanFailureQueue, PlanState, PlanWorkQueue,
 };
+
+#[cfg(feature = "semantics")]
+pub use crate::{
+    policy_kind, BehaviorSemanticAppExt, BehaviorSemanticWorldExt, BEHAVIOR, BEHAVIOR_POLICY,
+    BEHAVIOR_SEMANTIC_KINDS, COMPOSITION_BASED_POLICY, STATE_BASED_POLICY, USES_POLICY,
+};

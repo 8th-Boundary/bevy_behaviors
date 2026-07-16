@@ -29,7 +29,7 @@ bevy_math = "0.19.0"
 smallvec = { version = "1", features = ["const_new"] }
 thiserror = "2"
 bevy_behaviors_derive = { version = "0.1.0", path = "bevy_behaviors_derive", optional = true }
-bevy_semantics = { version = "0.2.0", path = "../bevy_semantics", optional = true }
+bevy_semantics = { version = "0.3.0", path = "../bevy_semantics", optional = true }
 
 [dev-dependencies]
 bevy = { version = "0.19.0", features = ["serialize", "bevy_dev_tools", "free_camera"] }

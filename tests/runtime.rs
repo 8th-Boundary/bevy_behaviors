@@ -8,9 +8,7 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::system::Command;
 
 #[cfg(feature = "semantics")]
-use bevy_behaviors::__bevy_semantics::{
-    SemanticAppExt, SemanticComponent as _, SemanticComponents, Semantics,
-};
+use bevy_behaviors::__bevy_semantics::{SemanticComponent as _, SemanticComponents, Semantics};
 
 #[derive(Component, Clone, Debug, PartialEq, Behavior)]
 #[behavior_policy = "state_based"]
@@ -215,6 +213,44 @@ fn builder_rejects_duplicate_behavior_types_without_corrupting_the_phase() {
 
 #[cfg(feature = "semantics")]
 #[test]
+fn behaviors_plugin_seeds_the_behavior_schema() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+
+    let semantics = app.world().resource::<Semantics>();
+    for (name, kind) in BEHAVIOR_SEMANTIC_KINDS {
+        assert_eq!(semantics.kind(*name), Ok(*kind));
+    }
+    assert!(semantics.is_a(STATE_BASED_POLICY, BEHAVIOR_POLICY));
+    assert!(semantics.is_a(COMPOSITION_BASED_POLICY, BEHAVIOR_POLICY));
+    assert!(semantics.is_a(
+        USES_POLICY,
+        bevy_behaviors::__bevy_semantics::core::RELATION
+    ));
+    assert_eq!(policy_kind(BehaviorPolicy::StateBased), STATE_BASED_POLICY);
+    assert_eq!(
+        policy_kind(BehaviorPolicy::CompositionBased),
+        COMPOSITION_BASED_POLICY
+    );
+}
+
+#[cfg(feature = "semantics")]
+#[test]
+fn behaviors_plugin_reuses_an_existing_semantics_plugin() {
+    let mut app = App::new();
+    app.add_plugins(bevy_behaviors::__bevy_semantics::SemanticsPlugin)
+        .add_plugins(BehaviorsPlugin);
+
+    assert_eq!(
+        app.world()
+            .resource::<Semantics>()
+            .kind("bevy_behaviors::policy"),
+        Ok(BEHAVIOR_POLICY)
+    );
+}
+
+#[cfg(feature = "semantics")]
+#[test]
 fn plan_entries_keep_type_and_kind_and_first_entry_registers_the_component() {
     let plan = single_behavior_plan(&StatefulBehavior::new(21));
     let entry = plan.behavior(0).expect("one behavior entry");
@@ -224,7 +260,7 @@ fn plan_entries_keep_type_and_kind_and_first_entry_registers_the_component() {
     let mut app = App::new();
     app.add_plugins(BehaviorsPlugin);
     let entity = app.world_mut().spawn(plan).id();
-    assert!(app.world().get_resource::<SemanticComponents>().is_none());
+    assert!(app.world().resource::<SemanticComponents>().is_empty());
 
     app.update();
 
@@ -245,6 +281,9 @@ fn plan_entries_keep_type_and_kind_and_first_entry_registers_the_component() {
             .kind_of::<StatefulBehavior>(),
         Ok(StatefulBehavior::KIND)
     );
+    let semantics = app.world().resource::<Semantics>();
+    assert!(semantics.is_a(StatefulBehavior::KIND, BEHAVIOR));
+    assert!(semantics.has_edge(StatefulBehavior::KIND, USES_POLICY, STATE_BASED_POLICY));
 }
 
 #[cfg(feature = "semantics")]
@@ -252,7 +291,7 @@ fn plan_entries_keep_type_and_kind_and_first_entry_registers_the_component() {
 fn explicit_semantic_prewarming_is_idempotent_with_runtime_entry() {
     let mut app = App::new();
     app.add_plugins(BehaviorsPlugin)
-        .register_semantic_component::<StatefulBehavior>();
+        .register_semantic_behavior::<StatefulBehavior>();
     let before = app.world().resource::<SemanticComponents>().len();
     app.world_mut()
         .spawn(single_behavior_plan(&StatefulBehavior::new(34)));
@@ -260,6 +299,32 @@ fn explicit_semantic_prewarming_is_idempotent_with_runtime_entry() {
     app.update();
 
     assert_eq!(app.world().resource::<SemanticComponents>().len(), before);
+}
+
+#[cfg(feature = "semantics")]
+#[test]
+fn behavior_registration_repairs_removed_schema_and_type_edges() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_semantic_behavior::<StatefulBehavior>();
+
+    assert!(app
+        .world_mut()
+        .resource_mut::<Semantics>()
+        .unregister_kind(BEHAVIOR)
+        .unwrap());
+    assert!(!app
+        .world()
+        .resource::<Semantics>()
+        .is_a(StatefulBehavior::KIND, BEHAVIOR));
+
+    app.world_mut()
+        .try_register_semantic_behavior::<StatefulBehavior>()
+        .unwrap();
+
+    let semantics = app.world().resource::<Semantics>();
+    assert_eq!(semantics.kind("bevy_behaviors::behavior"), Ok(BEHAVIOR));
+    assert!(semantics.is_a(StatefulBehavior::KIND, BEHAVIOR));
 }
 
 #[cfg(feature = "semantics")]
@@ -369,7 +434,7 @@ fn semantic_registration_failure_uses_plan_failure_and_exact_unwind() {
     assert!(matches!(
         failures.as_slice(),
         [PlanFailure {
-            error: BehaviorError::SemanticComponentRegistration {
+            error: BehaviorError::SemanticRegistration {
                 source: bevy_behaviors::__bevy_semantics::SemanticError::KindComponentConflict { .. },
                 ..
             },
@@ -418,6 +483,13 @@ fn composition_based_behavior_is_removed_after_phase_exit() {
         PlanState::Success
     );
     assert!(!entity_ref.contains::<EphemeralBehavior>());
+
+    #[cfg(feature = "semantics")]
+    assert!(app.world().resource::<Semantics>().has_edge(
+        EphemeralBehavior::KIND,
+        USES_POLICY,
+        COMPOSITION_BASED_POLICY
+    ));
 }
 
 #[test]

@@ -362,8 +362,8 @@ pub(crate) fn run() {
         scene::VISUAL_ENTITY_COUNT,
     );
 
-    App::new()
-        .insert_resource(config)
+    let mut app = App::new();
+    app.insert_resource(config)
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "bevy_behaviors stress demo".into(),
@@ -395,6 +395,8 @@ pub(crate) fn run() {
                 behaviors::update_active_behaviors,
             )
                 .chain(),
-        )
-        .run();
+        );
+
+    behaviors::register_visual_semantics(&mut app);
+    app.run();
 }

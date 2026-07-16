@@ -77,8 +77,8 @@ where
     }
 
     #[cfg(feature = "semantics")]
-    bevy_semantics::SemanticWorldExt::try_register_semantic_component::<T>(world).map_err(
-        |source| BehaviorError::SemanticComponentRegistration {
+    crate::BehaviorSemanticWorldExt::try_register_semantic_behavior::<T>(world).map_err(
+        |source| BehaviorError::SemanticRegistration {
             type_name: core::any::type_name::<T>(),
             source,
         },

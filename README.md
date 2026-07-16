@@ -36,7 +36,7 @@ The minimum supported Rust version is `1.95.0`.
 - Batched behavior transitions
 - Deduplicated plan work and completion queues
 - Recoverable runtime failure reporting
-- Compile-time semantic `Kind` identity and world-local component registration
+- Compile-time semantic `Kind` identity, behavior ontology, and world-local component registration
 - Optional `#[derive(Behavior)]` support; derive and semantics are enabled by default
 - Basic, stress, and Criterion benchmark targets
 
@@ -156,12 +156,26 @@ The first time `MoveTo` enters a particular world, the runtime establishes:
 
 ```text
 MoveTo::KIND ↔ TypeId::of::<MoveTo>() ↔ that world's ComponentId
+MoveTo::KIND --is_a--> BEHAVIOR
+MoveTo::KIND --USES_POLICY--> STATE_BASED_POLICY
 ```
 
-No `ComponentId` is stored in a plan. Explicit registration through
-`bevy_semantics::SemanticAppExt` remains available when an application needs
-the mapping before first execution. Manual `Behavior` implementations must
-also implement `SemanticComponent` when semantics are enabled.
+On registration, the kind is also classified as `BEHAVIOR` and linked through
+`USES_POLICY` to either `STATE_BASED_POLICY` or `COMPOSITION_BASED_POLICY`.
+`BehaviorsPlugin` installs `SemanticsPlugin` and seeds the namespaced
+`BEHAVIOR_SEMANTIC_KINDS` group. Those declarations come from
+`semantic_kinds!`; the two built-in policy kinds are classified under
+`BEHAVIOR_POLICY` with a Cartesian edge addition.
+
+No `ComponentId` is stored in a plan. `BehaviorSemanticAppExt` can prewarm the
+complete component mapping and ontology classification before first execution:
+
+```rust
+app.register_semantic_behavior::<MoveTo>();
+```
+
+Manual `Behavior` implementations must also implement `SemanticComponent`
+when semantics are enabled.
 
 The redundant double-derive form is supported with an explicit marker:
 
@@ -195,9 +209,9 @@ See [summary.md](summary.md) for the developer onboarding guide and
 - `composition_based`: the component is removed on phase exit.
 
 Both policies decode the baked snapshot on phase entry and insert or replace
-the component. Semantic registration happens first; a registration conflict
-uses the ordinary recoverable plan-failure path and does not insert the
-conflicting behavior.
+the component. Semantic component and ontology registration happens first; a
+registration conflict uses the ordinary recoverable plan-failure path and does
+not insert the conflicting behavior.
 
 ## Examples
 
@@ -212,7 +226,9 @@ cargo bench -p bevy_behaviors --bench stress
 graphics-capable environment. `minimal` verifies that the kind stored in each
 plan entry matches the compile-time behavior identity and that first entry
 registers the component automatically. The visual examples show the number of
-world-local semantic behavior mappings populated by the running plans.
+world-local semantic behavior mappings populated by the running plans. The
+visual examples declare their kinds with `semantic_kinds!`, bulk-register the
+generated descriptor slice, and prewarm their behavior ontology.
 
 ### Latest Criterion Results
 
@@ -221,13 +237,18 @@ phase, and 32 updates per steady-state sample.
 
 | Benchmark | Time |
 | --- | --- |
-| App construction | `643.87 us - 649.74 us` |
-| Scene preparation | `1.8599 ms - 1.8695 ms` |
-| Batch spawn | `145.48 us - 148.25 us` |
-| 32 steady-state updates | `2.6262 ms - 2.6737 ms` |
-| First activation, automatic semantics | `1.1715 ms - 1.1883 ms` |
-| First activation, semantics prewarmed | `1.1407 ms - 1.1548 ms` |
-| First activation, components preloaded | `772.08 us - 782.94 us` |
+| App construction | `682.80 us - 694.02 us` |
+| Scene preparation | `1.8888 ms - 1.9047 ms` |
+| Batch spawn | `146.84 us - 150.03 us` |
+| 32 steady-state updates | `2.6159 ms - 2.8687 ms` |
+| First activation, automatic semantics | `1.2374 ms - 1.2499 ms` |
+| First activation, semantics prewarmed | `1.2209 ms - 1.2363 ms` |
+| First activation, components preloaded | `807.60 us - 822.06 us` |
+
+Schema installation adds roughly 40 microseconds to app construction in this
+fixture. Automatic kind, component, and ontology validation adds roughly 0.07
+milliseconds across the first activation of 1,024 entities; steady-state
+updates remain within the previous measurement range.
 
 ## Development
 
