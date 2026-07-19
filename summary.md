@@ -188,7 +188,9 @@ For a normal `Update` behavior system:
    components with state `Start`.
 2. `Update`: your systems perform work and queue transitions.
 3. Deferred commands apply the transition batch.
-4. `PostUpdate`: the plugin exits a terminal phase and activates the next one.
+4. `PostUpdate`: `BehaviorsSet::Control` applies external cancellation.
+5. `PostUpdate`: the plugin exits a terminal phase and activates the next one.
+6. A terminal execution publishes one `PlanOutcome`.
 
 A newly activated next phase is visible to user behavior systems on the next
 frame.
@@ -198,7 +200,26 @@ results or inspect components after phase exit.
 
 ## Completion and Failure
 
-Drain `PlanCompletionQueue` to react to terminal plans:
+Prefer `PlanOutcome` when more than one system or plugin needs to observe
+terminal executions:
+
+```rust
+fn observe_outcomes(mut outcomes: MessageReader<PlanOutcome>) {
+    for outcome in outcomes.read() {
+        match outcome.state {
+            PlanState::Success => {}
+            PlanState::Cancelled | PlanState::Error => {}
+            _ => unreachable!("PlanOutcome is always terminal"),
+        }
+    }
+}
+```
+
+Each reader has its own cursor. The message includes the owning entity and its
+runtime-local `PlanRunId`, so delayed consumers can distinguish a completed
+execution from a replacement plan on the same entity.
+
+`PlanCompletionQueue` remains available for a single-owner drain workflow:
 
 ```rust
 fn handle_completed(
@@ -230,7 +251,8 @@ Drain `PlanFailureQueue` for the concrete runtime error. Failures are reported
 instead of panicking the app. Runtime failure cleanup deactivates state-based
 components and removes composition-based components from the current phase.
 
-`PlanCompletionQueue` contains all terminal outcomes. `PlanFailureQueue`
+`PlanOutcome` broadcasts all terminal executions. `PlanCompletionQueue`
+contains their deduplicated entity IDs for drain-based workflows. `PlanFailureQueue`
 contains only runtime validation, codec, or activation failures; a behavior
 that intentionally reports `BehaviorState::Error` terminates the plan but does
 not create a `PlanFailure`.
@@ -247,9 +269,11 @@ work_queue.enqueue(entity);
 Do not reset an active plan. Replace it with a newly built plan if gameplay
 needs a different definition after the current plan has terminated.
 
-To interrupt an active plan cleanly, report `Cancelled` or `Error` transitions
-for its active behaviors and let the plugin perform phase exit. Directly
-overwriting an active plan can leave components from the old phase resident.
+To interrupt a plan externally, write `PlanCancellation::for_run(entity,
+run_id)`. The targeted form cannot cancel a replacement run if the request is
+delayed. `PlanCancellation::new(entity)` intentionally targets whichever run
+is current when processed. Behaviors may still report their own `Cancelled` or
+`Error` transitions. Never directly overwrite an active plan.
 
 ## Data and Persistence
 
@@ -260,6 +284,9 @@ They may contain:
 - runtime-local Bevy `Entity` values
 - architecture-sized `usize` or `isize`
 
+`PlanRunId` is also runtime-local correlation state and is cleared by clone or
+reset. It is not a save or network identifier.
+
 Build a separate versioned DTO if plans need persistence or network transport.
 
 ## Verification
@@ -269,7 +296,7 @@ Run the crate checks from the workspace root:
 ```text
 cargo fmt -p bevy_behaviors -- --check
 cargo fmt --manifest-path bevy_behaviors/bevy_behaviors_derive/Cargo.toml -- --check
-cargo test -p bevy_behaviors --all-features
+cargo test -p bevy_behaviors --all-features --lib --tests
 cargo check -p bevy_behaviors --examples --all-features
 cargo check -p bevy_behaviors --benches --all-features
 cargo check -p bevy_behaviors --no-default-features --all-targets

@@ -8,6 +8,7 @@ extern crate self as bevy_behaviors;
 
 mod behavior;
 mod codec;
+mod control;
 mod error;
 mod plan;
 mod plugin;
@@ -19,10 +20,11 @@ pub mod prelude;
 
 pub use behavior::Behavior;
 pub use codec::{align_up, padding_for, push_aligned_bytes, BehaviorFieldCodec};
+pub use control::{PlanCancellation, PlanOutcome};
 pub use error::BehaviorError;
 pub use plan::{
     BehaviorEntry, Phase, PhaseProgress, PhaseState, Plan, PlanBuilder, PlanCompletionQueue,
-    PlanFailure, PlanFailureQueue, PlanState, PlanWorkQueue,
+    PlanFailure, PlanFailureQueue, PlanRunId, PlanState, PlanWorkQueue,
 };
 pub use plugin::{BehaviorsPlugin, BehaviorsSet};
 #[cfg(feature = "semantics")]

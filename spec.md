@@ -138,6 +138,7 @@ A baked plan contains immutable, reference-counted definition data:
 
 Mutable runtime state is stored separately:
 
+- runtime-local `PlanRunId`
 - `PlanState`
 - `PhaseState`
 - `PhaseProgress`
@@ -145,7 +146,8 @@ Mutable runtime state is stored separately:
 
 Cloning a `Plan` shares the immutable definition instead of copying all encoded
 payloads. The cloned plan starts with fresh inactive runtime state, even when
-the source plan is running or terminal.
+the source plan is running or terminal. A clone has no `PlanRunId` until it is
+admitted for execution.
 
 Plan definition fields are private. Callers inspect them through:
 
@@ -207,7 +209,10 @@ Builder invariants:
 - `PlanWorkQueue`
 - `PlanCompletionQueue`
 - `PlanFailureQueue`
+- `PlanCancellation` messages
+- `PlanOutcome` messages
 - a wrapping internal plan clock
+- a runtime-local plan-run counter
 - `SemanticsPlugin` and the behavior ontology when the `semantics` feature is enabled
 
 Schedule flow:
@@ -217,9 +222,39 @@ Schedule flow:
 3. User behavior systems run, normally in `Update`.
 4. User systems mutate components and queue `BehaviorTransitionBatch`.
 5. The batch updates plan progress and enqueues affected plans.
-6. `PostUpdate` exits terminal phases and advances or completes plans.
+6. `PostUpdate` `BehaviorsSet::Control` applies external cancellation after user finalization.
+7. `PostUpdate` exits terminal phases and advances or completes plans.
+8. Each newly terminal execution publishes exactly one `PlanOutcome`.
 
 The work and completion queues deduplicate entities.
+
+## External Cancellation and Outcomes
+
+`PlanCancellation::new(entity)` targets the current nonterminal execution.
+`PlanCancellation::for_run(entity, run_id)` applies only when that exact
+runtime execution remains current. A stale targeted request is ignored.
+
+Cancellation rules:
+
+- cancellation is orchestration-level and does not require behavior-system acknowledgement
+- cancellation is processed after `BehaviorsSet::Finalize` and before `BehaviorsSet::Advance`
+- active state-based components become `Inactive` on phase exit
+- active composition-based components are removed on phase exit
+- remaining active slots are recorded as cancelled
+- an already terminal phase preserves its existing outcome
+- an error recorded before cancellation retains normal error-first phase precedence
+- repeated cancellation is idempotent
+- missing entities and missing plans are ignored
+- cancellation does not produce `PlanFailure`
+
+Every admitted plan execution receives a runtime-local `PlanRunId`. Cloning or
+resetting a plan clears the ID; the next admitted execution receives a new one.
+The ID is correlation data, not a stable save or network identifier.
+
+Every execution publishes at most one `PlanOutcome { entity, run_id, state }`
+when it reaches `Success`, `Cancelled`, or `Error`. `PlanOutcome` is a Bevy
+message so independent readers do not consume outcomes from each other.
+`PlanCompletionQueue` remains the entity-deduplicated single-owner drain API.
 
 ## Failure Model
 

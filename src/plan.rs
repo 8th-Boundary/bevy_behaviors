@@ -18,6 +18,33 @@ pub(crate) use commands::report_plan_failure;
 use commands::{ApplyPhaseEnter, ApplyPhaseExit};
 pub use queue::{PlanCompletionQueue, PlanFailure, PlanFailureQueue, PlanWorkQueue};
 
+/// Runtime-local identity of one execution of an entity-owned plan.
+///
+/// Cloning or resetting a plan clears this identity. The runtime assigns a new
+/// value when the plan is next admitted for execution.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PlanRunId(u64);
+
+impl PlanRunId {
+    #[inline]
+    pub(crate) const fn from_raw(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Return the runtime-local integer representation.
+    #[inline]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for PlanRunId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Metadata locating one encoded behavior in a plan's packed byte storage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BehaviorEntry {
@@ -139,6 +166,8 @@ pub struct Plan {
     progress: PhaseProgress,
     definition: PlanDefinition,
     current_states: SmallVec<[BehaviorState; 16]>,
+    run_id: Option<PlanRunId>,
+    outcome_reported: bool,
 }
 
 impl Clone for Plan {
@@ -149,6 +178,8 @@ impl Clone for Plan {
             progress: PhaseProgress::default(),
             definition: self.definition.clone(),
             current_states: SmallVec::new(),
+            run_id: None,
+            outcome_reported: false,
         }
     }
 }
@@ -159,6 +190,7 @@ impl fmt::Debug for Plan {
             .field("state", &self.state)
             .field("current", &self.current)
             .field("progress", &self.progress)
+            .field("run_id", &self.run_id)
             .field("phases", &self.definition.phases)
             .field("behaviors", &self.definition.behaviors)
             .field("data_len", &self.definition.data.len())
@@ -183,6 +215,8 @@ impl Plan {
             progress: PhaseProgress::default(),
             definition: PlanDefinition::default(),
             current_states: SmallVec::new(),
+            run_id: None,
+            outcome_reported: false,
         }
     }
 
@@ -190,6 +224,12 @@ impl Plan {
     #[inline]
     pub const fn state(&self) -> PlanState {
         self.state
+    }
+
+    /// Runtime identity of the current execution, once admitted.
+    #[inline]
+    pub const fn run_id(&self) -> Option<PlanRunId> {
+        self.run_id
     }
 
     /// Current phase cursor and lifecycle state.
@@ -275,6 +315,8 @@ impl Plan {
         self.current = PhaseState::default();
         self.progress = PhaseProgress::default();
         self.current_states.clear();
+        self.run_id = None;
+        self.outcome_reported = false;
         Ok(())
     }
 
@@ -356,6 +398,54 @@ impl Plan {
             from: previous,
             to: transition.to,
         })
+    }
+
+    pub(crate) fn ensure_run_id(&mut self, run_id: PlanRunId) {
+        if self.run_id.is_none() {
+            self.run_id = Some(run_id);
+        }
+    }
+
+    pub(crate) fn request_cancellation(&mut self, expected: Option<PlanRunId>) -> bool {
+        if expected.is_some_and(|expected| self.run_id != Some(expected)) {
+            return false;
+        }
+
+        if self.state.is_terminal() || self.current.status.is_terminal() {
+            return false;
+        }
+
+        if self.definition.phases.is_empty() {
+            self.state = PlanState::Cancelled;
+            self.current.status = PhaseStatus::Cancelled;
+            return true;
+        }
+
+        for state in &mut self.current_states {
+            if state.is_active() {
+                *state = BehaviorState::Cancelled;
+            }
+        }
+
+        self.progress.cancelled = self
+            .progress
+            .cancelled
+            .saturating_add(self.progress.running);
+        self.progress.running = 0;
+        self.current.status = self
+            .phase_outcome_status()
+            .unwrap_or(PhaseStatus::Cancelled);
+        true
+    }
+
+    pub(crate) fn take_unreported_outcome(&mut self) -> Option<(PlanRunId, PlanState)> {
+        if self.outcome_reported || !self.state.is_terminal() {
+            return None;
+        }
+
+        let run_id = self.run_id?;
+        self.outcome_reported = true;
+        Some((run_id, self.state))
     }
 
     pub(crate) fn drive(

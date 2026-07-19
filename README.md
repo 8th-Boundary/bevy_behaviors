@@ -1,5 +1,6 @@
 # bevy_behaviors
 
+[![Release](https://img.shields.io/github/v/release/8th-Boundary/bevy_behaviors)](https://github.com/8th-Boundary/bevy_behaviors/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 
 `bevy_behaviors` provides packed, entity-owned behavior plans for Bevy ECS.
@@ -14,7 +15,7 @@ remain in ordinary Bevy systems.
 ## Status
 
 This project is pre-release software. The runtime is tested and the public API
-is usable, but `0.1.x` releases may make breaking API changes.
+is usable, but pre-`1.0` releases may make breaking API changes.
 
 The repository currently supports Git dependencies and is intentionally marked
 `publish = false`. The packed plan representation is runtime initialization
@@ -24,6 +25,7 @@ data, not a stable save or network format.
 
 | bevy_behaviors | Bevy |
 | --- | --- |
+| `0.2.x` | `0.19.x` |
 | `0.1.x` | `0.19.x` |
 
 The minimum supported Rust version is `1.95.0`.
@@ -35,18 +37,32 @@ The minimum supported Rust version is `1.95.0`.
 - Packed, aligned behavior snapshots
 - Batched behavior transitions
 - Deduplicated plan work and completion queues
+- First-class external plan cancellation with stale-run targeting
+- Multi-reader terminal `PlanOutcome` broadcasts
+- Runtime-local `PlanRunId` correlation across replacement and reset
 - Recoverable runtime failure reporting
 - Compile-time semantic `Kind` identity, behavior ontology, and world-local component registration
 - Optional `#[derive(Behavior)]` support; derive and semantics are enabled by default
-- Basic, stress, and Criterion benchmark targets
+- Minimal, cancellation, basic, stress, and Criterion benchmark targets
 
 ## Installation
 
-Until a crates.io release is enabled:
+Until a crates.io release is enabled, pin a release tag for reproducible builds:
 
 ```toml
 [dependencies]
-bevy_behaviors = { git = "https://github.com/8th-Boundary/bevy_behaviors" }
+bevy_behaviors = { git = "https://github.com/8th-Boundary/bevy_behaviors", tag = "v0.2.0" }
+```
+
+The default feature set includes semantic integration. Release `v0.2.0` pins
+its `bevy_semantics 0.3.0` source revision, so consumers do not need the sibling
+workspace layout used by this repository's maintainers.
+
+To track unreleased development instead, opt into the moving branch explicitly:
+
+```toml
+[dependencies]
+bevy_behaviors = { git = "https://github.com/8th-Boundary/bevy_behaviors", branch = "main" }
 ```
 
 To implement `Behavior` manually without the derive macro:
@@ -55,6 +71,7 @@ To implement `Behavior` manually without the derive macro:
 [dependencies]
 bevy_behaviors = {
     git = "https://github.com/8th-Boundary/bevy_behaviors",
+    tag = "v0.2.0",
     default-features = false,
 }
 ```
@@ -194,10 +211,56 @@ struct MoveTo {
 2. The plugin activates the current phase with component state `Start`.
 3. User systems run and queue `BehaviorTransitionBatch` commands.
 4. Terminal transitions enqueue the owning plan.
-5. `PostUpdate` exits the completed phase and advances the plan.
+5. `PostUpdate` applies external cancellation after user finalization.
+6. `PostUpdate` exits the completed phase and advances the plan.
+7. Terminal plans publish `PlanOutcome` for independent readers.
 
 Use `BehaviorsSet::Advance` to order systems that consume same-frame
 completion results.
+
+## Cancellation and Terminal Outcomes
+
+Request orchestration-level cancellation through the registered message:
+
+```rust,ignore
+fn cancel_plan(
+    entity: Entity,
+    run_id: PlanRunId,
+    mut cancellations: MessageWriter<PlanCancellation>,
+) {
+    cancellations.write(PlanCancellation::for_run(entity, run_id));
+}
+```
+
+`PlanCancellation::new(entity)` cancels whichever nonterminal run is current
+when the request is processed. `PlanCancellation::for_run(entity, run_id)` is
+the stale-safe form: it does nothing if the entity has already started a
+replacement run.
+
+Cancellation is applied in `BehaviorsSet::Control`, after
+`BehaviorsSet::Finalize` and before `BehaviorsSet::Advance`. It exits active
+components through their normal activation policy, makes the plan terminal
+with `PlanState::Cancelled`, and publishes an ordinary terminal outcome. A
+phase that was already terminal keeps its existing outcome; an error already
+recorded in a partially terminal phase retains the normal error-first outcome
+precedence.
+
+Read terminal outcomes without taking them away from other consumers:
+
+```rust,ignore
+fn observe_outcomes(mut outcomes: MessageReader<PlanOutcome>) {
+    for outcome in outcomes.read() {
+        println!(
+            "entity {:?}, run {}, state {}",
+            outcome.entity, outcome.run_id, outcome.state
+        );
+    }
+}
+```
+
+`PlanCompletionQueue` remains available for single-owner drain workflows.
+Use `PlanOutcome` when multiple plugins, telemetry, or planning systems need to
+observe the same terminal execution.
 
 See [summary.md](summary.md) for the developer onboarding guide and
 [spec.md](spec.md) for the normative runtime contract.
@@ -217,18 +280,22 @@ not insert the conflicting behavior.
 
 ```text
 cargo run -p bevy_behaviors --example minimal
+cargo run -p bevy_behaviors --example cancellation
 cargo run -p bevy_behaviors --example basic
 cargo run -p bevy_behaviors --example stress --release
 cargo bench -p bevy_behaviors --bench stress
 ```
 
-`minimal` is headless. The `basic` and `stress` examples require a
+`minimal` and `cancellation` are headless. The `basic` and `stress` examples require a
 graphics-capable environment. `minimal` verifies that the kind stored in each
 plan entry matches the compile-time behavior identity and that first entry
 registers the component automatically. The visual examples show the number of
 world-local semantic behavior mappings populated by the running plans. The
 visual examples declare their kinds with `semantic_kinds!`, bulk-register the
 generated descriptor slice, and prewarm their behavior ontology.
+
+`cancellation` targets one active `PlanRunId` and demonstrates that two
+independent message readers both receive the same terminal `PlanOutcome`.
 
 The stress visualization gives every phase a visible translation and targets
 all selected behaviors to the same randomized 1.5–3.0 second duration. Its HUD
@@ -250,6 +317,12 @@ phase, and 32 updates per steady-state sample.
 | First activation, semantics prewarmed | `1.2209 ms - 1.2363 ms` |
 | First activation, components preloaded | `807.60 us - 822.06 us` |
 
+The same Criterion target also benchmarks population-wide cancellation for
+both `PlanCancellation::new` and stale-safe `PlanCancellation::for_run`. Setup
+activates plans and submits requests outside the measured iteration; the
+measured update performs cancellation, component exit, terminal advancement,
+and outcome publication, then asserts that every plan is cancelled.
+
 Schema installation adds roughly 40 microseconds to app construction in this
 fixture. Automatic kind, component, and ontology validation adds roughly 0.07
 milliseconds across the first activation of 1,024 entities; steady-state
@@ -262,7 +335,7 @@ From the workspace root:
 ```text
 cargo fmt -p bevy_behaviors -- --check
 cargo fmt --manifest-path bevy_behaviors/bevy_behaviors_derive/Cargo.toml -- --check
-cargo test -p bevy_behaviors --all-features
+cargo test -p bevy_behaviors --all-features --lib --tests
 cargo check -p bevy_behaviors --examples --all-features
 cargo check -p bevy_behaviors --benches --all-features
 cargo check -p bevy_behaviors --no-default-features --all-targets

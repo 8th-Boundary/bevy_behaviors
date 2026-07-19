@@ -44,6 +44,7 @@ fn main() {
     bench_first_activation(&mut criterion, &config);
     bench_first_activation_semantics_prewarmed(&mut criterion, &config);
     bench_first_activation_preloaded(&mut criterion, &config);
+    bench_plan_cancellation(&mut criterion, &config);
 
     criterion.final_summary();
 }
@@ -258,6 +259,72 @@ fn bench_first_activation_semantics_prewarmed(c: &mut Criterion, config: &config
     );
 
     group.finish();
+}
+
+fn bench_plan_cancellation(c: &mut Criterion, config: &config::BenchConfig) {
+    let mut group = c.benchmark_group("behaviors_plan_cancellation");
+    group.throughput(Throughput::Elements(config.entities as u64));
+
+    for targeted in [false, true] {
+        let label = if targeted {
+            "targeted_run"
+        } else {
+            "current_run"
+        };
+        group.bench_function(BenchmarkId::new(label, config_label(config)), |b| {
+            b.iter_batched(
+                || prepare_cancellation_app(config, targeted),
+                |mut app| {
+                    app.update();
+
+                    let mut query = app
+                        .world_mut()
+                        .query_filtered::<&Plan, With<scene::BenchEntity>>();
+                    let cancelled = query
+                        .iter(app.world())
+                        .filter(|plan| plan.state() == PlanState::Cancelled)
+                        .count();
+                    assert_eq!(cancelled, config.entities);
+                    black_box(cancelled);
+                },
+                BatchSize::LargeInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+fn prepare_cancellation_app(config: &config::BenchConfig, targeted: bool) -> App {
+    let setup = scene::prepare_bench_setup(config).expect("failed to prepare benchmark scene data");
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+
+    let entities = app
+        .world_mut()
+        .spawn_batch(setup.bundles)
+        .collect::<Vec<_>>();
+    app.update();
+
+    let cancellations = entities
+        .into_iter()
+        .map(|entity| {
+            if targeted {
+                let run_id = app
+                    .world()
+                    .entity(entity)
+                    .get::<Plan>()
+                    .and_then(Plan::run_id)
+                    .expect("activated benchmark plan must have a run ID");
+                PlanCancellation::for_run(entity, run_id)
+            } else {
+                PlanCancellation::new(entity)
+            }
+        })
+        .collect::<Vec<_>>();
+
+    app.world_mut().write_message_batch(cancellations);
+    app
 }
 
 fn config_label(config: &config::BenchConfig) -> String {

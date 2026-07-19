@@ -9,7 +9,7 @@ Run the release checks from the repository root:
 ```text
 cargo fmt -p bevy_behaviors -- --check
 cargo fmt --manifest-path bevy_behaviors/bevy_behaviors_derive/Cargo.toml -- --check
-cargo test -p bevy_behaviors --all-features
+cargo test -p bevy_behaviors --all-features --lib --tests
 cargo check -p bevy_behaviors --examples --all-features
 cargo check -p bevy_behaviors --benches --all-features
 cargo check -p bevy_behaviors --no-default-features --all-targets
@@ -45,3 +45,24 @@ Keep changes focused and describe:
 
 Unless explicitly stated otherwise, contributions are licensed under the same
 MIT terms as the project.
+
+## Release Process
+
+Release commits must keep the root crate and `bevy_behaviors_derive` versions
+in sync, date the matching changelog section, update changelog comparison
+links, and pin the README's recommended Git dependency to the new tag. Verify
+both the workspace checks above and a standalone Git dependency with default
+features before release.
+
+Merge the reviewed release commit into `main` before creating the tag. Then:
+
+1. Update local `main` from `origin/main` and verify the release commit is its
+   HEAD.
+2. Create and push an annotated `vMAJOR.MINOR.PATCH` tag from that exact commit.
+3. Create the matching GitHub Release from the tag, using the version's
+   changelog section as release notes.
+4. Verify that the README's tagged dependency resolves from a clean Cargo
+   project.
+
+Do not move an existing release tag. Publish a corrective patch release if a
+released artifact or dependency declaration is wrong.

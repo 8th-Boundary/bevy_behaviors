@@ -1,6 +1,6 @@
 [package]
 name = "bevy_behaviors"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.95.0"
 license = "MIT"
@@ -28,8 +28,8 @@ bevy_color = "0.19.0"
 bevy_math = "0.19.0"
 smallvec = { version = "1", features = ["const_new"] }
 thiserror = "2"
-bevy_behaviors_derive = { version = "0.1.0", path = "bevy_behaviors_derive", optional = true }
-bevy_semantics = { version = "0.3.0", path = "../bevy_semantics", optional = true }
+bevy_behaviors_derive = { version = "0.2.0", path = "bevy_behaviors_derive", optional = true }
+bevy_semantics = { version = "0.3.0", git = "https://github.com/8th-Boundary/bevy_semantics", rev = "94ee2da97f98444d452f9773b35a6695f79a860b", optional = true }
 
 [dev-dependencies]
 bevy = { version = "0.19.0", features = ["serialize", "bevy_dev_tools", "free_camera"] }
@@ -39,6 +39,11 @@ bytemuck = "1"
 [[example]]
 name = "basic"
 path = "examples/basic.rs"
+required-features = ["derive", "semantics"]
+
+[[example]]
+name = "cancellation"
+path = "examples/cancellation.rs"
 required-features = ["derive", "semantics"]
 
 [[example]]

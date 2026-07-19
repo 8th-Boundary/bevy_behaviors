@@ -174,6 +174,8 @@ impl PlanBuilder {
                 runtime: Arc::from(self.runtime.into_vec()),
             },
             current_states: SmallVec::new(),
+            run_id: None,
+            outcome_reported: false,
         })
     }
 }

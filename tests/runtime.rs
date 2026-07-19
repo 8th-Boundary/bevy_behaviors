@@ -4,6 +4,7 @@ use std::any::TypeId;
 
 use bevy_app::{App, Update};
 use bevy_behaviors::prelude::*;
+use bevy_ecs::message::Messages;
 use bevy_ecs::prelude::*;
 use bevy_ecs::system::Command;
 
@@ -153,6 +154,25 @@ fn finish_ephemeral(
                 BehaviorState::Start,
                 BehaviorState::Success,
             )));
+        }
+    }
+}
+
+fn finish_stateful_and_request_cancellation(
+    mut commands: Commands<'_, '_>,
+    mut cancellations: MessageWriter<'_, PlanCancellation>,
+    mut behaviors: Query<'_, '_, (Entity, &mut StatefulBehavior)>,
+) {
+    for (entity, mut behavior) in &mut behaviors {
+        if behavior.state == BehaviorState::Start {
+            behavior.state = BehaviorState::Success;
+            commands.queue(BehaviorTransitionBatch::from(BehaviorTransition::new(
+                entity,
+                TypeId::of::<StatefulBehavior>(),
+                BehaviorState::Start,
+                BehaviorState::Success,
+            )));
+            cancellations.write(PlanCancellation::new(entity));
         }
     }
 }
@@ -529,12 +549,17 @@ fn cloning_a_running_plan_creates_a_fresh_runtime_instance() {
     assert_eq!(clone.current(), &PhaseState::default());
     assert_eq!(clone.progress(), &PhaseProgress::default());
     assert_eq!(clone.phase_count(), 1);
+    assert_eq!(clone.run_id(), None);
 }
 
 #[test]
 fn activation_failure_marks_the_plan_and_is_reported() {
     let mut app = App::new();
     app.add_plugins(BehaviorsPlugin);
+    let mut outcome_reader = app
+        .world()
+        .resource::<Messages<PlanOutcome>>()
+        .get_cursor_current();
     let entity = app
         .world_mut()
         .spawn(single_behavior_plan(&BrokenBehavior {
@@ -563,6 +588,18 @@ fn activation_failure_marks_the_plan_and_is_reported() {
             value: 99,
         }
     ));
+
+    let outcomes = outcome_reader
+        .read(app.world().resource::<Messages<PlanOutcome>>())
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].entity, entity);
+    assert_eq!(outcomes[0].state, PlanState::Error);
+    assert_eq!(
+        Some(outcomes[0].run_id),
+        app.world().entity(entity).get::<Plan>().unwrap().run_id()
+    );
 
     #[cfg(feature = "semantics")]
     {
@@ -687,4 +724,242 @@ fn invalid_transition_fails_and_cleans_up_the_active_phase() {
             ..
         }]
     ));
+}
+
+#[test]
+fn cancellation_exits_active_behaviors_and_broadcasts_to_independent_readers() {
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(&StatefulBehavior::new(7)).unwrap();
+    builder.push_behavior(&EphemeralBehavior::new(11)).unwrap();
+    builder.end_phase().unwrap();
+
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+    let entity = app.world_mut().spawn(builder.build().unwrap()).id();
+
+    app.update();
+
+    let run_id = app
+        .world()
+        .entity(entity)
+        .get::<Plan>()
+        .unwrap()
+        .run_id()
+        .expect("activated plan must have a run ID");
+    let mut first_reader = app
+        .world()
+        .resource::<Messages<PlanOutcome>>()
+        .get_cursor_current();
+    let mut second_reader = first_reader.clone();
+
+    app.world_mut()
+        .write_message(PlanCancellation::for_run(entity, run_id));
+    app.update();
+
+    let entity_ref = app.world().entity(entity);
+    let plan = entity_ref.get::<Plan>().unwrap();
+    assert_eq!(plan.state(), PlanState::Cancelled);
+    assert_eq!(plan.progress().cancelled, 2);
+    assert_eq!(
+        entity_ref.get::<StatefulBehavior>().unwrap().state,
+        BehaviorState::Inactive
+    );
+    assert!(!entity_ref.contains::<EphemeralBehavior>());
+
+    let messages = app.world().resource::<Messages<PlanOutcome>>();
+    let expected = PlanOutcome {
+        entity,
+        run_id,
+        state: PlanState::Cancelled,
+    };
+    assert_eq!(
+        first_reader.read(messages).copied().collect::<Vec<_>>(),
+        vec![expected]
+    );
+    assert_eq!(
+        second_reader.read(messages).copied().collect::<Vec<_>>(),
+        vec![expected]
+    );
+
+    app.world_mut()
+        .resource_mut::<PlanWorkQueue>()
+        .enqueue(entity);
+    app.update();
+    assert!(first_reader
+        .read(app.world().resource::<Messages<PlanOutcome>>())
+        .next()
+        .is_none());
+}
+
+#[test]
+fn targeted_cancellation_does_not_cancel_a_replacement_run() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+    let entity = app
+        .world_mut()
+        .spawn(single_behavior_plan(&StatefulBehavior::new(5)))
+        .id();
+
+    app.update();
+    let first_run = app
+        .world()
+        .entity(entity)
+        .get::<Plan>()
+        .unwrap()
+        .run_id()
+        .unwrap();
+
+    app.world_mut()
+        .write_message(PlanCancellation::for_run(entity, first_run));
+    app.update();
+
+    app.world_mut()
+        .entity_mut(entity)
+        .get_mut::<Plan>()
+        .unwrap()
+        .reset_runtime()
+        .unwrap();
+    app.world_mut()
+        .resource_mut::<PlanWorkQueue>()
+        .enqueue(entity);
+    app.update();
+
+    let second_run = app
+        .world()
+        .entity(entity)
+        .get::<Plan>()
+        .unwrap()
+        .run_id()
+        .unwrap();
+    assert_ne!(first_run, second_run);
+
+    app.world_mut()
+        .write_message(PlanCancellation::for_run(entity, first_run));
+    app.update();
+    assert_eq!(
+        app.world().entity(entity).get::<Plan>().unwrap().state(),
+        PlanState::Running
+    );
+
+    app.world_mut()
+        .write_message(PlanCancellation::for_run(entity, second_run));
+    app.update();
+    assert_eq!(
+        app.world().entity(entity).get::<Plan>().unwrap().state(),
+        PlanState::Cancelled
+    );
+}
+
+#[test]
+fn completed_phase_wins_over_same_frame_cancellation() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .add_systems(Update, finish_stateful_and_request_cancellation);
+    let mut outcome_reader = app
+        .world()
+        .resource::<Messages<PlanOutcome>>()
+        .get_cursor_current();
+    let entity = app
+        .world_mut()
+        .spawn(single_behavior_plan(&StatefulBehavior::new(9)))
+        .id();
+
+    app.update();
+
+    assert_eq!(
+        app.world().entity(entity).get::<Plan>().unwrap().state(),
+        PlanState::Success
+    );
+    let outcomes = outcome_reader
+        .read(app.world().resource::<Messages<PlanOutcome>>())
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].state, PlanState::Success);
+}
+
+#[test]
+fn recorded_behavior_error_keeps_precedence_when_remaining_work_is_cancelled() {
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(&StatefulBehavior::new(7)).unwrap();
+    builder.push_behavior(&EphemeralBehavior::new(11)).unwrap();
+    builder.end_phase().unwrap();
+
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+    let entity = app.world_mut().spawn(builder.build().unwrap()).id();
+    app.update();
+
+    let run_id = app
+        .world()
+        .entity(entity)
+        .get::<Plan>()
+        .unwrap()
+        .run_id()
+        .unwrap();
+    Command::apply(
+        BehaviorTransitionBatch::from(BehaviorTransition::new(
+            entity,
+            TypeId::of::<StatefulBehavior>(),
+            BehaviorState::Start,
+            BehaviorState::Error,
+        )),
+        app.world_mut(),
+    );
+    app.world_mut()
+        .write_message(PlanCancellation::for_run(entity, run_id));
+    app.update();
+
+    let entity_ref = app.world().entity(entity);
+    let plan = entity_ref.get::<Plan>().unwrap();
+    assert_eq!(plan.state(), PlanState::Error);
+    assert_eq!(plan.progress().error, 1);
+    assert_eq!(plan.progress().cancelled, 1);
+    assert_eq!(
+        entity_ref.get::<StatefulBehavior>().unwrap().state,
+        BehaviorState::Inactive
+    );
+    assert!(!entity_ref.contains::<EphemeralBehavior>());
+}
+
+#[test]
+fn reset_plan_receives_a_new_run_id() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .add_systems(Update, finish_stateful);
+    let entity = app
+        .world_mut()
+        .spawn(single_behavior_plan(&StatefulBehavior::new(3)))
+        .id();
+
+    app.update();
+    let first_run = app
+        .world()
+        .entity(entity)
+        .get::<Plan>()
+        .unwrap()
+        .run_id()
+        .unwrap();
+
+    app.world_mut()
+        .entity_mut(entity)
+        .get_mut::<Plan>()
+        .unwrap()
+        .reset_runtime()
+        .unwrap();
+    app.world_mut()
+        .resource_mut::<PlanWorkQueue>()
+        .enqueue(entity);
+    app.update();
+
+    let second_run = app
+        .world()
+        .entity(entity)
+        .get::<Plan>()
+        .unwrap()
+        .run_id()
+        .unwrap();
+    assert_ne!(first_run, second_run);
 }

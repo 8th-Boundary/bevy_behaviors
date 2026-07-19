@@ -1,9 +1,11 @@
 use bevy_ecs::entity::Entity;
+use bevy_ecs::message::Messages;
 use bevy_ecs::system::Command;
 use bevy_ecs::world::World;
 use smallvec::SmallVec;
 
 use crate::behavior::BehaviorRuntimeInfo;
+use crate::control::PlanOutcome;
 use crate::error::BehaviorError;
 use crate::state::BehaviorState;
 
@@ -22,17 +24,27 @@ pub(crate) fn report_plan_failure(world: &mut World, entity: Entity, error: Beha
 }
 
 fn record_plan_failure(world: &mut World, entity: Entity, error: BehaviorError) {
-    if let Ok(mut entity_mut) = world.get_entity_mut(entity) {
+    let outcome = if let Ok(mut entity_mut) = world.get_entity_mut(entity) {
         if let Some(mut plan) = entity_mut.get_mut::<Plan>() {
             plan.mark_failed();
+            plan.take_unreported_outcome()
+        } else {
+            None
         }
-    }
+    } else {
+        None
+    };
 
     if let Some(mut failures) = world.get_resource_mut::<PlanFailureQueue>() {
         failures.enqueue(entity, error);
     }
     if let Some(mut completed) = world.get_resource_mut::<PlanCompletionQueue>() {
         completed.enqueue(entity);
+    }
+    if let Some((run_id, state)) = outcome {
+        if let Some(mut outcomes) = world.get_resource_mut::<Messages<PlanOutcome>>() {
+            outcomes.write(PlanOutcome::new(entity, run_id, state));
+        }
     }
 }
 

@@ -7,8 +7,14 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-07-19
+
 ### Added
 
+- Added first-class external plan cancellation with optional stale-safe `PlanRunId` targeting.
+- Added multi-reader `PlanOutcome` broadcasts for success, cancellation, and error terminals.
+- Added runtime-local plan-run identity that refreshes after clone or reset.
+- Added cancellation lifecycle tests, a headless cancellation example, and stress benchmark coverage for current-run and targeted-run requests.
 - Added default semantic identity integration for behaviors, including derive-generated `SemanticComponent` implementations and stable `Kind` metadata in plans.
 - Added automatic world-local `Kind`/`ComponentId` registration on first phase entry and complete behavior prewarming extensions.
 - Added a namespaced compile-time behavior ontology, bulk schema registration, Cartesian policy classification, and automatic type/policy edges.
@@ -17,6 +23,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Added `BehaviorsSet::Control` between finalization and advancement so external cancellation has deterministic same-frame ordering.
+- Git consumers now resolve `bevy_semantics 0.3.0` from a pinned upstream revision instead of requiring a sibling checkout.
 - Phase-entry failures now unwind exactly the behaviors that entered instead of exiting the whole phase twice.
 - `TypeId` remains in plan metadata alongside `Kind`; world-local `ComponentId` values are never stored in plans.
 - Updated the semantic integration to `bevy_semantics 0.3.0`.
@@ -40,5 +48,6 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and active-to-active transitions are optional.
 - Stopped encoding derived `#[behavior_state]` fields into baked payloads.
 
-[Unreleased]: https://github.com/8th-Boundary/bevy_behaviors/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/8th-Boundary/bevy_behaviors/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/8th-Boundary/bevy_behaviors/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/8th-Boundary/bevy_behaviors/releases/tag/v0.1.0
