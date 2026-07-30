@@ -4,6 +4,8 @@ mod bevy_types;
 mod collections;
 mod lifecycle;
 mod primitives;
+#[cfg(feature = "stable_id")]
+mod stable_id;
 
 /// Round `value` up to the next multiple of `align`.
 ///

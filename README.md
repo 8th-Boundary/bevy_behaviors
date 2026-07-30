@@ -25,6 +25,7 @@ data, not a stable save or network format.
 
 | bevy_behaviors | Bevy |
 | --- | --- |
+| `0.3.x` | `0.19.x` |
 | `0.2.x` | `0.19.x` |
 | `0.1.x` | `0.19.x` |
 
@@ -33,6 +34,7 @@ The minimum supported Rust version is `1.95.0`.
 ## Features
 
 - Ordered phases with concurrent behavior activation
+- Composable packed plan fragments for planner-produced behavior segments
 - State-based and composition-based component lifecycles
 - Packed, aligned behavior snapshots
 - Batched behavior transitions
@@ -40,8 +42,10 @@ The minimum supported Rust version is `1.95.0`.
 - First-class external plan cancellation with stale-run targeting
 - Multi-reader terminal `PlanOutcome` broadcasts
 - Runtime-local `PlanRunId` correlation across replacement and reset
-- Recoverable runtime failure reporting
+- Distinct expected gameplay failure and diagnosable internal errors
+- Recoverable runtime error reporting through `PlanErrorQueue`
 - Compile-time semantic `Kind` identity, behavior ontology, and world-local component registration
+- Packed `StableId` behavior fields through the default `stable_id` feature
 - Optional `#[derive(Behavior)]` support; derive and semantics are enabled by default
 - Minimal, cancellation, basic, stress, and Criterion benchmark targets
 
@@ -64,6 +68,9 @@ To track unreleased development instead, opt into the moving branch explicitly:
 [dependencies]
 bevy_behaviors = { git = "https://github.com/8th-Boundary/bevy_behaviors", branch = "main" }
 ```
+
+The unreleased `0.3.0` line adds expected gameplay failure, composable plan
+fragments, general `SemanticType` integration, and shared stable-ID fields.
 
 To implement `Behavior` manually without the derive macro:
 
@@ -166,8 +173,8 @@ Behavior systems must report terminal state changes. Active-to-active changes
 such as `Start -> Running` may be reported, but can be skipped; terminal
 transitions from any active state are accepted.
 
-With the default `semantics` feature, the `Behavior` derive also implements
-`SemanticComponent`. `MoveTo::KIND` is a stable compile-time identity, while
+With the default `semantics` feature, the `Behavior` derive implements both
+`SemanticType` and `SemanticComponent`. `MoveTo::KIND` is a stable compile-time identity, while
 the existing `TypeId` remains the Rust runtime identity stored in the plan.
 The first time `MoveTo` enters a particular world, the runtime establishes:
 
@@ -191,8 +198,9 @@ complete component mapping and ontology classification before first execution:
 app.register_semantic_behavior::<MoveTo>();
 ```
 
-Manual `Behavior` implementations must also implement `SemanticComponent`
-when semantics are enabled.
+Manual `Behavior` implementations put `KIND` and `KIND_NAME` on
+`SemanticType`, then add an empty `SemanticComponent` implementation when
+semantics are enabled.
 
 The redundant double-derive form is supported with an explicit marker:
 
@@ -245,6 +253,18 @@ phase that was already terminal keeps its existing outcome; an error already
 recorded in a partially terminal phase retains the normal error-first outcome
 precedence.
 
+Expected world-level failure is distinct from an internal execution error:
+
+- `BehaviorState::Failure` means the behavior was valid but the world prevented
+  completion, such as a vanished target or blocked route.
+- `BehaviorState::Error` means the behavior controller detected an unexpected
+  contract or implementation error.
+
+Both states terminate the phase and appear in `PlanOutcome`. Expected failure
+fails the phase immediately, cancels its still-active sibling slots, and does
+not enter the diagnostic queue. Reported controller errors and runtime codec,
+registration, or validation errors are appended to `PlanErrorQueue`.
+
 Read terminal outcomes without taking them away from other consumers:
 
 ```rust,ignore
@@ -273,7 +293,7 @@ See [summary.md](summary.md) for the developer onboarding guide and
 
 Both policies decode the baked snapshot on phase entry and insert or replace
 the component. Semantic component and ontology registration happens first; a
-registration conflict uses the ordinary recoverable plan-failure path and does
+registration conflict uses the ordinary recoverable plan-error path and does
 not insert the conflicting behavior.
 
 ## Examples

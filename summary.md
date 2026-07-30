@@ -64,8 +64,8 @@ entry.
 The derive macro is enabled by the default `derive` feature. A manual
 `Behavior` implementation can provide a custom binary representation. The
 default `semantics` feature requires every pushed behavior to implement
-`SemanticComponent`; the derive generates that implementation from the
-explicit semantic name.
+`SemanticComponent`; the derive generates both `SemanticType` and
+`SemanticComponent` from the explicit semantic name.
 
 Use `state_based` when the component should remain resident after a phase.
 Use `composition_based` when it should be removed after the phase.
@@ -198,7 +198,7 @@ frame.
 Use `BehaviorsSet::Advance` when ordering systems that consume completion
 results or inspect components after phase exit.
 
-## Completion and Failure
+## Completion, Failure, and Error
 
 Prefer `PlanOutcome` when more than one system or plugin needs to observe
 terminal executions:
@@ -208,7 +208,7 @@ fn observe_outcomes(mut outcomes: MessageReader<PlanOutcome>) {
     for outcome in outcomes.read() {
         match outcome.state {
             PlanState::Success => {}
-            PlanState::Cancelled | PlanState::Error => {}
+            PlanState::Failure | PlanState::Cancelled | PlanState::Error => {}
             _ => unreachable!("PlanOutcome is always terminal"),
         }
     }
@@ -230,7 +230,7 @@ fn handle_completed(
         if let Ok(plan) = plans.get(entity) {
             match plan.state() {
                 PlanState::Success => {}
-                PlanState::Cancelled | PlanState::Error => {}
+                PlanState::Failure | PlanState::Cancelled | PlanState::Error => {}
                 _ => {}
             }
         }
@@ -247,15 +247,16 @@ app.add_systems(
 );
 ```
 
-Drain `PlanFailureQueue` for the concrete runtime error. Failures are reported
-instead of panicking the app. Runtime failure cleanup deactivates state-based
+Drain `PlanErrorQueue` for the concrete internal runtime error. Errors are
+reported instead of panicking the app. Runtime error cleanup deactivates state-based
 components and removes composition-based components from the current phase.
 
 `PlanOutcome` broadcasts all terminal executions. `PlanCompletionQueue`
-contains their deduplicated entity IDs for drain-based workflows. `PlanFailureQueue`
-contains only runtime validation, codec, or activation failures; a behavior
-that intentionally reports `BehaviorState::Error` terminates the plan but does
-not create a `PlanFailure`.
+contains their deduplicated entity IDs for drain-based workflows.
+`PlanErrorQueue` contains runtime validation, codec, activation, and reported
+controller errors. An expected `BehaviorState::Failure` fails the phase,
+cancels its still-active siblings, and publishes `PlanOutcome::Failure` without
+creating a `PlanError`.
 
 ## Looping a Plan
 

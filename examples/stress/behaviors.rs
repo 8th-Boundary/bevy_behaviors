@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
 use bevy_behaviors_derive::Behavior;
-use bevy_semantics::{semantic_kinds, SemanticComponent, SemanticComponents, Semantics};
+use bevy_semantics::{semantic_kinds, SemanticComponents, SemanticType, Semantics};
 use smallvec::SmallVec;
 use std::any::TypeId;
 

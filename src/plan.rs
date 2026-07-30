@@ -13,10 +13,10 @@ mod builder;
 mod commands;
 mod queue;
 
-pub use builder::PlanBuilder;
-pub(crate) use commands::report_plan_failure;
+pub use builder::{PlanBuilder, PlanFragmentBuilder};
+pub(crate) use commands::report_plan_error;
 use commands::{ApplyPhaseEnter, ApplyPhaseExit};
-pub use queue::{PlanCompletionQueue, PlanFailure, PlanFailureQueue, PlanWorkQueue};
+pub use queue::{PlanCompletionQueue, PlanError, PlanErrorQueue, PlanWorkQueue};
 
 /// Runtime-local identity of one execution of an entity-owned plan.
 ///
@@ -109,6 +109,9 @@ pub struct PhaseProgress {
     /// Behaviors that completed successfully.
     pub success: u16,
 
+    /// Behaviors that encountered an expected gameplay failure.
+    pub failure: u16,
+
     /// Behaviors that were cancelled.
     pub cancelled: u16,
 
@@ -125,6 +128,7 @@ impl PhaseProgress {
             total,
             running: total,
             success: 0,
+            failure: 0,
             cancelled: 0,
             error: 0,
         })
@@ -139,6 +143,7 @@ impl PhaseProgress {
     pub fn record_terminal(&mut self, state: BehaviorState) {
         match state {
             BehaviorState::Success => self.success = self.success.saturating_add(1),
+            BehaviorState::Failure => self.failure = self.failure.saturating_add(1),
             BehaviorState::Cancelled => self.cancelled = self.cancelled.saturating_add(1),
             BehaviorState::Error => self.error = self.error.saturating_add(1),
             _ => {}
@@ -152,6 +157,56 @@ struct PlanDefinition {
     behaviors: Arc<[BehaviorEntry]>,
     data: Arc<[u8]>,
     runtime: Arc<[BehaviorRuntimeInfo]>,
+}
+
+/// Immutable packed behavior-plan segment produced by one primitive Think task.
+///
+/// Fragments preserve phase boundaries and can be appended to a [`PlanBuilder`].
+/// Their payload layout uses the same codec and alignment rules as [`Plan`].
+#[derive(Clone)]
+pub struct PlanFragment {
+    phases: Arc<[Phase]>,
+    behaviors: Arc<[BehaviorEntry]>,
+    data: Arc<[u8]>,
+    runtime: Arc<[BehaviorRuntimeInfo]>,
+    alignment: usize,
+}
+
+impl fmt::Debug for PlanFragment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlanFragment")
+            .field("phases", &self.phases)
+            .field("behaviors", &self.behaviors)
+            .field("data_len", &self.data.len())
+            .field("alignment", &self.alignment)
+            .finish()
+    }
+}
+
+impl PlanFragment {
+    /// Number of phases contributed by this fragment.
+    #[inline]
+    pub fn phase_count(&self) -> usize {
+        self.phases.len()
+    }
+
+    /// Number of behaviors contributed by this fragment.
+    #[inline]
+    pub fn behavior_count(&self) -> usize {
+        self.behaviors.len()
+    }
+
+    /// Number of packed payload bytes, including internal alignment padding.
+    #[inline]
+    pub fn data_len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Whether the fragment contributes no phases or behaviors.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.phases.is_empty() && self.behaviors.is_empty()
+    }
 }
 
 /// Entity-owned runtime plan.
@@ -377,6 +432,12 @@ impl Plan {
             });
         }
 
+        if transition.to == BehaviorState::Error {
+            return Err(BehaviorError::BehaviorReportedError {
+                type_id: transition.type_id,
+            });
+        }
+
         self.current_states[slot] = transition.to;
 
         if transition.to.is_active() {
@@ -386,6 +447,19 @@ impl Plan {
         if transition.to.is_terminal() {
             self.progress.running = self.progress.running.saturating_sub(1);
             self.progress.record_terminal(transition.to);
+
+            if transition.to == BehaviorState::Failure {
+                for state in &mut self.current_states {
+                    if state.is_active() {
+                        *state = BehaviorState::Cancelled;
+                    }
+                }
+                self.progress.cancelled = self
+                    .progress
+                    .cancelled
+                    .saturating_add(self.progress.running);
+                self.progress.running = 0;
+            }
 
             if self.progress.running == 0 {
                 self.current.status = self.phase_outcome_status().unwrap_or(PhaseStatus::Running);
@@ -480,6 +554,10 @@ impl Plan {
                     }
                     PhaseStatus::Cancelled => {
                         self.state = PlanState::Cancelled;
+                        return Ok(());
+                    }
+                    PhaseStatus::Failure => {
+                        self.state = PlanState::Failure;
                         return Ok(());
                     }
                     PhaseStatus::Error => {
@@ -597,6 +675,8 @@ impl Plan {
 
         if self.progress.error > 0 {
             Some(PhaseStatus::Error)
+        } else if self.progress.failure > 0 {
+            Some(PhaseStatus::Failure)
         } else if self.progress.cancelled > 0 {
             Some(PhaseStatus::Cancelled)
         } else {

@@ -6,7 +6,7 @@ use crate::codec::checked_align_up;
 use crate::error::BehaviorError;
 use crate::state::PlanState;
 
-use super::{BehaviorEntry, Phase, PhaseProgress, PhaseState, Plan, PlanDefinition};
+use super::{BehaviorEntry, Phase, PhaseProgress, PhaseState, Plan, PlanDefinition, PlanFragment};
 
 /// Builder that packs behavior payloads into contiguous plan storage.
 pub struct PlanBuilder {
@@ -15,6 +15,7 @@ pub struct PlanBuilder {
     runtime: SmallVec<[BehaviorRuntimeInfo; 16]>,
     data: Vec<u8>,
     open_phase_start: Option<usize>,
+    max_alignment: usize,
 }
 
 impl Default for PlanBuilder {
@@ -33,6 +34,7 @@ impl PlanBuilder {
             runtime: SmallVec::new(),
             data: Vec::new(),
             open_phase_start: None,
+            max_alignment: 1,
         }
     }
 
@@ -106,6 +108,7 @@ impl PlanBuilder {
         }
 
         let align = T::ALIGN.max(1);
+        self.max_alignment = self.max_alignment.max(align);
         let len = behavior.encode_len();
         let original_data_len = self.data.len();
         let start =
@@ -157,6 +160,81 @@ impl PlanBuilder {
         Ok(self)
     }
 
+    /// Append a completed fragment as whole, separate phases.
+    pub fn push_fragment(&mut self, fragment: &PlanFragment) -> Result<&mut Self, BehaviorError> {
+        if self.open_phase_start.is_some() {
+            return Err(BehaviorError::PhaseAlreadyOpen);
+        }
+
+        let behavior_base = self.behaviors.len();
+        let behavior_base_u32 = u32::try_from(behavior_base)
+            .map_err(|_| BehaviorError::PlanTooLarge { len: behavior_base })?;
+        let data_base = checked_align_up(self.data.len(), fragment.alignment).ok_or(
+            BehaviorError::ArithmeticOverflow {
+                operation: "aligning a plan fragment",
+            },
+        )?;
+        let data_end =
+            data_base
+                .checked_add(fragment.data.len())
+                .ok_or(BehaviorError::PlanTooLarge {
+                    len: fragment.data.len(),
+                })?;
+        u32::try_from(data_end).map_err(|_| BehaviorError::PlanTooLarge { len: data_end })?;
+
+        self.phases.reserve(fragment.phases.len());
+        self.behaviors.reserve(fragment.behaviors.len());
+        self.runtime.reserve(fragment.runtime.len());
+
+        for phase in fragment.phases.iter().copied() {
+            let start = phase.start.checked_add(behavior_base_u32).ok_or(
+                BehaviorError::ArithmeticOverflow {
+                    operation: "offsetting fragment phase start",
+                },
+            )?;
+            let end = phase.end.checked_add(behavior_base_u32).ok_or(
+                BehaviorError::ArithmeticOverflow {
+                    operation: "offsetting fragment phase end",
+                },
+            )?;
+            self.phases.push(Phase { start, end });
+        }
+
+        let data_base_u32 =
+            u32::try_from(data_base).map_err(|_| BehaviorError::PlanTooLarge { len: data_base })?;
+        for mut entry in fragment.behaviors.iter().copied() {
+            entry.offset = entry.offset.checked_add(data_base_u32).ok_or(
+                BehaviorError::ArithmeticOverflow {
+                    operation: "offsetting fragment behavior payload",
+                },
+            )?;
+            self.behaviors.push(entry);
+        }
+        self.runtime.extend(fragment.runtime.iter().copied());
+
+        if data_base > self.data.len() {
+            self.data.resize(data_base, 0);
+        }
+        self.data.extend_from_slice(&fragment.data);
+        self.max_alignment = self.max_alignment.max(fragment.alignment);
+        Ok(self)
+    }
+
+    /// Finish any open phase and produce an immutable composable fragment.
+    pub fn build_fragment(mut self) -> Result<PlanFragment, BehaviorError> {
+        if self.open_phase_start.is_some() {
+            self.end_phase()?;
+        }
+
+        Ok(PlanFragment {
+            phases: Arc::from(self.phases.into_vec()),
+            behaviors: Arc::from(self.behaviors.into_vec()),
+            data: Arc::from(self.data),
+            runtime: Arc::from(self.runtime.into_vec()),
+            alignment: self.max_alignment,
+        })
+    }
+
     /// Finish any open phase and produce an immutable runtime plan.
     pub fn build(mut self) -> Result<Plan, BehaviorError> {
         if self.open_phase_start.is_some() {
@@ -177,5 +255,59 @@ impl PlanBuilder {
             run_id: None,
             outcome_reported: false,
         })
+    }
+}
+
+/// Builder dedicated to producing one composable [`PlanFragment`].
+#[derive(Default)]
+pub struct PlanFragmentBuilder {
+    inner: PlanBuilder,
+}
+
+impl PlanFragmentBuilder {
+    /// Construct an empty fragment builder.
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Begin a new phase.
+    #[inline]
+    pub fn begin_phase(&mut self) -> Result<&mut Self, BehaviorError> {
+        self.inner.begin_phase()?;
+        Ok(self)
+    }
+
+    /// Bake one behavior into the open phase.
+    #[cfg(feature = "semantics")]
+    pub fn push_behavior<T>(&mut self, behavior: &T) -> Result<&mut Self, BehaviorError>
+    where
+        T: crate::Behavior + bevy_semantics::SemanticComponent,
+    {
+        self.inner.push_behavior(behavior)?;
+        Ok(self)
+    }
+
+    /// Bake one behavior into the open phase.
+    #[cfg(not(feature = "semantics"))]
+    pub fn push_behavior<T>(&mut self, behavior: &T) -> Result<&mut Self, BehaviorError>
+    where
+        T: crate::Behavior,
+    {
+        self.inner.push_behavior(behavior)?;
+        Ok(self)
+    }
+
+    /// Finish the open phase.
+    #[inline]
+    pub fn end_phase(&mut self) -> Result<&mut Self, BehaviorError> {
+        self.inner.end_phase()?;
+        Ok(self)
+    }
+
+    /// Produce an immutable composable fragment.
+    #[inline]
+    pub fn build(self) -> Result<PlanFragment, BehaviorError> {
+        self.inner.build_fragment()
     }
 }

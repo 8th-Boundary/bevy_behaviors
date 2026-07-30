@@ -63,6 +63,7 @@ pub enum BehaviorState {
     Success = 3,
     Cancelled = 4,
     Error = 5,
+    Failure = 6,
 }
 
 impl Default for BehaviorState {
@@ -80,7 +81,10 @@ impl BehaviorState {
 
     #[inline]
     pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Success | Self::Cancelled | Self::Error)
+        matches!(
+            self,
+            Self::Success | Self::Cancelled | Self::Error | Self::Failure
+        )
     }
 
     #[inline]
@@ -97,6 +101,7 @@ impl BehaviorState {
             Self::Success => "success",
             Self::Cancelled => "cancelled",
             Self::Error => "error",
+            Self::Failure => "failure",
         }
     }
 }
@@ -118,6 +123,7 @@ impl FromStr for BehaviorState {
             "success" => Ok(Self::Success),
             "cancelled" | "canceled" => Ok(Self::Cancelled),
             "error" => Ok(Self::Error),
+            "failure" | "failed" => Ok(Self::Failure),
             _ => Err(BehaviorError::InvalidBehaviorState {
                 value: value.to_string(),
             }),
@@ -133,6 +139,7 @@ pub enum PhaseStatus {
     Success = 2,
     Cancelled = 3,
     Error = 4,
+    Failure = 5,
 }
 
 impl Default for PhaseStatus {
@@ -150,7 +157,10 @@ impl PhaseStatus {
 
     #[inline]
     pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Success | Self::Cancelled | Self::Error)
+        matches!(
+            self,
+            Self::Success | Self::Cancelled | Self::Error | Self::Failure
+        )
     }
 
     #[inline]
@@ -166,6 +176,7 @@ impl PhaseStatus {
             Self::Success => "success",
             Self::Cancelled => "cancelled",
             Self::Error => "error",
+            Self::Failure => "failure",
         }
     }
 }
@@ -186,6 +197,7 @@ impl FromStr for PhaseStatus {
             "success" => Ok(Self::Success),
             "cancelled" | "canceled" => Ok(Self::Cancelled),
             "error" => Ok(Self::Error),
+            "failure" | "failed" => Ok(Self::Failure),
             _ => Err(BehaviorError::InvalidPhaseStatus {
                 value: value.to_string(),
             }),
@@ -201,6 +213,7 @@ pub enum PlanState {
     Success = 2,
     Cancelled = 3,
     Error = 4,
+    Failure = 5,
 }
 
 impl Default for PlanState {
@@ -218,7 +231,10 @@ impl PlanState {
 
     #[inline]
     pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Success | Self::Cancelled | Self::Error)
+        matches!(
+            self,
+            Self::Success | Self::Cancelled | Self::Error | Self::Failure
+        )
     }
 
     #[inline]
@@ -234,6 +250,7 @@ impl PlanState {
             Self::Success => "success",
             Self::Cancelled => "cancelled",
             Self::Error => "error",
+            Self::Failure => "failure",
         }
     }
 }
@@ -254,6 +271,7 @@ impl FromStr for PlanState {
             "success" => Ok(Self::Success),
             "cancelled" | "canceled" => Ok(Self::Cancelled),
             "error" => Ok(Self::Error),
+            "failure" | "failed" => Ok(Self::Failure),
             _ => Err(BehaviorError::InvalidPlanState {
                 value: value.to_string(),
             }),
@@ -354,7 +372,7 @@ impl Command for BehaviorTransitionBatch {
 
     fn apply(self, world: &mut World) {
         let mut dirty_entities: SmallVec<[Entity; 16]> = SmallVec::new();
-        let mut failures = SmallVec::<[(Entity, BehaviorError); 4]>::new();
+        let mut errors = SmallVec::<[(Entity, BehaviorError); 4]>::new();
 
         for transition in self.0 {
             let entity = transition.entity;
@@ -373,12 +391,12 @@ impl Command for BehaviorTransitionBatch {
             match result {
                 Ok(true) => dirty_entities.push(entity),
                 Ok(false) => {}
-                Err(error) => failures.push((entity, error)),
+                Err(error) => errors.push((entity, error)),
             }
         }
 
-        for (entity, error) in failures {
-            crate::plan::report_plan_failure(world, entity, error);
+        for (entity, error) in errors {
+            crate::plan::report_plan_error(world, entity, error);
         }
 
         if !dirty_entities.is_empty() {

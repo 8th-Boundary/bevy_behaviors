@@ -24,7 +24,8 @@ pub use control::{PlanCancellation, PlanOutcome};
 pub use error::BehaviorError;
 pub use plan::{
     BehaviorEntry, Phase, PhaseProgress, PhaseState, Plan, PlanBuilder, PlanCompletionQueue,
-    PlanFailure, PlanFailureQueue, PlanRunId, PlanState, PlanWorkQueue,
+    PlanError, PlanErrorQueue, PlanFragment, PlanFragmentBuilder, PlanRunId, PlanState,
+    PlanWorkQueue,
 };
 pub use plugin::{BehaviorsPlugin, BehaviorsSet};
 #[cfg(feature = "semantics")]

@@ -6,7 +6,7 @@ use bevy_ecs::schedule::{IntoScheduleConfigs, SystemSet};
 use bevy_ecs::system::SystemParam;
 
 use crate::control::{PlanCancellation, PlanOutcome};
-use crate::plan::{Plan, PlanCompletionQueue, PlanFailureQueue, PlanRunId, PlanWorkQueue};
+use crate::plan::{Plan, PlanCompletionQueue, PlanErrorQueue, PlanRunId, PlanWorkQueue};
 
 /// Scheduling sets used by [`BehaviorsPlugin`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
@@ -67,7 +67,7 @@ impl Plugin for BehaviorsPlugin {
             .init_resource::<PlanRunCounter>()
             .init_resource::<PlanWorkQueue>()
             .init_resource::<PlanCompletionQueue>()
-            .init_resource::<PlanFailureQueue>()
+            .init_resource::<PlanErrorQueue>()
             .add_message::<PlanCancellation>()
             .add_message::<PlanOutcome>()
             .configure_sets(PreUpdate, BehaviorsSet::Activate)
@@ -118,7 +118,7 @@ struct PlanRuntimeParams<'w, 's> {
     commands: Commands<'w, 's>,
     queue: ResMut<'w, PlanWorkQueue>,
     completed: ResMut<'w, PlanCompletionQueue>,
-    failures: ResMut<'w, PlanFailureQueue>,
+    errors: ResMut<'w, PlanErrorQueue>,
     outcomes: MessageWriter<'w, PlanOutcome>,
     plans: Query<'w, 's, (Entity, &'static mut Plan)>,
 }
@@ -144,7 +144,7 @@ fn process_plan_queue(mut params: PlanRuntimeParams<'_, '_>) {
 
         if let Err(error) = plan.drive(entity, &mut params.commands, params.clock.tick) {
             plan.mark_failed();
-            params.failures.enqueue(entity, error);
+            params.errors.enqueue(entity, error);
         }
 
         if let Some((run_id, state)) = plan.take_unreported_outcome() {

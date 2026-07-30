@@ -2,7 +2,7 @@ use std::any::TypeId;
 
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
-use bevy_semantics::{kind, Kind, SemanticComponent, SemanticComponents, Semantics};
+use bevy_semantics::{kind, Kind, SemanticComponents, SemanticType, Semantics};
 
 const WAIT_FRAMES_KIND: Kind = kind!("WaitFrames");
 

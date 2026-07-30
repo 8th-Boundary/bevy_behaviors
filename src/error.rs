@@ -53,6 +53,10 @@ pub enum BehaviorError {
     #[error("invalid encoded value {value} for {type_name}")]
     InvalidCodecValue { type_name: &'static str, value: u64 },
 
+    #[cfg(feature = "stable_id")]
+    #[error("invalid encoded stable ID value {value}")]
+    InvalidStableId { value: u128 },
+
     #[error("encoded behavior string is not valid UTF-8")]
     InvalidUtf8,
 
@@ -76,4 +80,7 @@ pub enum BehaviorError {
         expected: crate::BehaviorState,
         received: crate::BehaviorState,
     },
+
+    #[error("behavior {type_id:?} reported an internal execution error")]
+    BehaviorReportedError { type_id: core::any::TypeId },
 }

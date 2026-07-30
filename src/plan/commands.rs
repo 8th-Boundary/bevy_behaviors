@@ -9,9 +9,9 @@ use crate::control::PlanOutcome;
 use crate::error::BehaviorError;
 use crate::state::BehaviorState;
 
-use super::{Plan, PlanCompletionQueue, PlanDefinition, PlanFailureQueue};
+use super::{Plan, PlanCompletionQueue, PlanDefinition, PlanErrorQueue};
 
-pub(crate) fn report_plan_failure(world: &mut World, entity: Entity, error: BehaviorError) {
+pub(crate) fn report_plan_error(world: &mut World, entity: Entity, error: BehaviorError) {
     let active_runtime = world
         .get::<Plan>(entity)
         .map(Plan::current_phase_runtime)
@@ -20,10 +20,10 @@ pub(crate) fn report_plan_failure(world: &mut World, entity: Entity, error: Beha
         (runtime.exit)(world, entity);
     }
 
-    record_plan_failure(world, entity, error);
+    record_plan_error(world, entity, error);
 }
 
-fn record_plan_failure(world: &mut World, entity: Entity, error: BehaviorError) {
+fn record_plan_error(world: &mut World, entity: Entity, error: BehaviorError) {
     let outcome = if let Ok(mut entity_mut) = world.get_entity_mut(entity) {
         if let Some(mut plan) = entity_mut.get_mut::<Plan>() {
             plan.mark_failed();
@@ -35,8 +35,8 @@ fn record_plan_failure(world: &mut World, entity: Entity, error: BehaviorError) 
         None
     };
 
-    if let Some(mut failures) = world.get_resource_mut::<PlanFailureQueue>() {
-        failures.enqueue(entity, error);
+    if let Some(mut errors) = world.get_resource_mut::<PlanErrorQueue>() {
+        errors.enqueue(entity, error);
     }
     if let Some(mut completed) = world.get_resource_mut::<PlanCompletionQueue>() {
         completed.enqueue(entity);
@@ -73,7 +73,7 @@ fn apply_phase_enter(
     }
 
     let Some(phase) = definition.phases.get(phase_index).copied() else {
-        record_plan_failure(
+        record_plan_error(
             world,
             entity,
             BehaviorError::InvalidPhaseIndex {
@@ -156,7 +156,7 @@ fn fail_phase_enter(
     for runtime in entered.into_iter().rev() {
         (runtime.exit)(world, entity);
     }
-    record_plan_failure(world, entity, error);
+    record_plan_error(world, entity, error);
 }
 
 pub(super) struct ApplyPhaseExit {

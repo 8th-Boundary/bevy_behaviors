@@ -75,36 +75,39 @@ impl PlanCompletionQueue {
     }
 }
 
-/// Runtime failure associated with an entity-owned plan.
+/// Internal runtime error associated with an entity-owned plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlanFailure {
-    /// Entity whose plan failed.
+pub struct PlanError {
+    /// Entity whose plan encountered an internal error.
     pub entity: Entity,
 
-    /// Failure reported by the builder, codec, or runtime.
+    /// Error reported by the builder, codec, registration, or runtime.
     pub error: BehaviorError,
 }
 
-/// Queue of recoverable runtime failures produced by [`crate::BehaviorsPlugin`].
+/// Queue of recoverable internal errors produced by [`crate::BehaviorsPlugin`].
+///
+/// Expected gameplay failure is represented by [`crate::PlanState::Failure`]
+/// and broadcast through [`crate::PlanOutcome`]; it is not enqueued here.
 #[derive(Debug, Default, Resource)]
-pub struct PlanFailureQueue {
-    work: Vec<PlanFailure>,
+pub struct PlanErrorQueue {
+    work: Vec<PlanError>,
 }
 
-impl PlanFailureQueue {
-    /// Drain all pending failures.
+impl PlanErrorQueue {
+    /// Drain all pending errors.
     #[inline]
-    pub fn drain(&mut self) -> std::vec::Drain<'_, PlanFailure> {
+    pub fn drain(&mut self) -> std::vec::Drain<'_, PlanError> {
         self.work.drain(..)
     }
 
-    /// Return whether no failures are pending.
+    /// Return whether no errors are pending.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.work.is_empty()
     }
 
-    /// Number of pending failures.
+    /// Number of pending errors.
     #[inline]
     pub fn len(&self) -> usize {
         self.work.len()
@@ -112,6 +115,6 @@ impl PlanFailureQueue {
 
     #[inline]
     pub(crate) fn enqueue(&mut self, entity: Entity, error: BehaviorError) {
-        self.work.push(PlanFailure { entity, error });
+        self.work.push(PlanError { entity, error });
     }
 }

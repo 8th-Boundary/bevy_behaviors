@@ -7,6 +7,26 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Added distinct expected gameplay failure across `BehaviorState`,
+  `PhaseStatus`, `PlanState`, and `PlanOutcome`.
+- Added composable packed `PlanFragment` and `PlanFragmentBuilder` support.
+- Added a `StableId` field codec behind the default `stable_id` feature.
+
+### Changed
+
+- Internal codec, registration, validation, and controller errors now use
+  `PlanError` and `PlanErrorQueue`.
+- `BehaviorState::Error` reports a diagnosable internal execution error;
+  behaviors use `BehaviorState::Failure` for expected world-level failure.
+- Behavior derives now implement both `SemanticType` and `SemanticComponent`.
+
+### Removed
+
+- Renamed `PlanFailure` and `PlanFailureQueue` to remove ambiguity with expected
+  gameplay failure.
+
 ## [0.2.0] - 2026-07-19
 
 ### Added

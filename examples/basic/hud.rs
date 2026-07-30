@@ -331,6 +331,7 @@ fn hud_panel_color(state: PlanState) -> Color {
         PlanState::Inactive => Color::srgba(0.04, 0.05, 0.07, 0.80),
         PlanState::Running => Color::srgba(0.10, 0.08, 0.02, 0.82),
         PlanState::Success => Color::srgba(0.04, 0.16, 0.08, 0.82),
+        PlanState::Failure => Color::srgba(0.24, 0.13, 0.03, 0.82),
         PlanState::Cancelled => Color::srgba(0.20, 0.09, 0.08, 0.82),
         PlanState::Error => Color::srgba(0.24, 0.06, 0.06, 0.82),
     }

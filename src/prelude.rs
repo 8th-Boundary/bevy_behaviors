@@ -2,8 +2,8 @@ pub use crate::{
     align_up, padding_for, push_aligned_bytes, Behavior, BehaviorEntry, BehaviorError,
     BehaviorFieldCodec, BehaviorPolicy, BehaviorState, BehaviorTransition, BehaviorTransitionBatch,
     BehaviorsPlugin, BehaviorsSet, Phase, PhaseProgress, PhaseState, PhaseStatus, Plan,
-    PlanBuilder, PlanCancellation, PlanCompletionQueue, PlanFailure, PlanFailureQueue, PlanOutcome,
-    PlanRunId, PlanState, PlanWorkQueue,
+    PlanBuilder, PlanCancellation, PlanCompletionQueue, PlanError, PlanErrorQueue, PlanFragment,
+    PlanFragmentBuilder, PlanOutcome, PlanRunId, PlanState, PlanWorkQueue,
 };
 
 #[cfg(feature = "semantics")]

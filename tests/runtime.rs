@@ -9,7 +9,7 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::system::Command;
 
 #[cfg(feature = "semantics")]
-use bevy_behaviors::__bevy_semantics::{SemanticComponent as _, SemanticComponents, Semantics};
+use bevy_behaviors::__bevy_semantics::{SemanticComponents, SemanticType as _, Semantics};
 
 #[derive(Component, Clone, Debug, PartialEq, Behavior)]
 #[behavior_policy = "state_based"]
@@ -85,11 +85,14 @@ impl Behavior for BrokenBehavior {
 }
 
 #[cfg(feature = "semantics")]
-impl bevy_behaviors::__bevy_semantics::SemanticComponent for BrokenBehavior {
+impl bevy_behaviors::__bevy_semantics::SemanticType for BrokenBehavior {
     const KIND: bevy_behaviors::__bevy_semantics::Kind =
         bevy_behaviors::__bevy_semantics::kind!("BrokenBehavior");
     const KIND_NAME: &'static str = "BrokenBehavior";
 }
+
+#[cfg(feature = "semantics")]
+impl bevy_behaviors::__bevy_semantics::SemanticComponent for BrokenBehavior {}
 
 #[cfg(feature = "semantics")]
 #[derive(Component, Clone, Debug, PartialEq, Behavior)]
@@ -208,6 +211,21 @@ fn derived_codec_round_trips_and_rejects_truncated_data() {
 
     let error = StatefulBehavior::decode(&bytes[..bytes.len() - 1]).unwrap_err();
     assert!(matches!(error, BehaviorError::CodecBufferTooSmall { .. }));
+}
+
+#[cfg(feature = "stable_id")]
+#[test]
+fn stable_id_codec_round_trips_without_runtime_entity_data() {
+    let id = bevy_stable_id::StableId::derive(bevy_stable_id::StableId::NIL, b"behavior/target");
+    let mut bytes = vec![0; id.encode_len()];
+    id.encode(&mut bytes).unwrap();
+
+    let mut cursor = 0;
+    assert_eq!(
+        bevy_stable_id::StableId::decode(&bytes, &mut cursor).unwrap(),
+        id
+    );
+    assert_eq!(cursor, core::mem::size_of::<u128>());
 }
 
 #[test]
@@ -405,7 +423,7 @@ fn behavior_component_ids_are_independent_between_worlds() {
 
 #[cfg(feature = "semantics")]
 #[test]
-fn semantic_registration_failure_uses_plan_failure_and_exact_unwind() {
+fn semantic_registration_error_uses_plan_error_and_exact_unwind() {
     let mut builder = PlanBuilder::new();
     builder.begin_phase().unwrap();
     builder
@@ -446,14 +464,14 @@ fn semantic_registration_failure_uses_plan_failure_and_exact_unwind() {
         "a behavior that never entered must not be unwound"
     );
 
-    let failures = app
+    let errors = app
         .world_mut()
-        .resource_mut::<PlanFailureQueue>()
+        .resource_mut::<PlanErrorQueue>()
         .drain()
         .collect::<Vec<_>>();
     assert!(matches!(
-        failures.as_slice(),
-        [PlanFailure {
+        errors.as_slice(),
+        [PlanError {
             error: BehaviorError::SemanticRegistration {
                 source: bevy_behaviors::__bevy_semantics::SemanticError::KindComponentConflict { .. },
                 ..
@@ -574,15 +592,15 @@ fn activation_failure_marks_the_plan_and_is_reported() {
         PlanState::Error
     );
 
-    let failures = app
+    let errors = app
         .world_mut()
-        .resource_mut::<PlanFailureQueue>()
+        .resource_mut::<PlanErrorQueue>()
         .drain()
         .collect::<Vec<_>>();
-    assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].entity, entity);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].entity, entity);
     assert!(matches!(
-        failures[0].error,
+        errors[0].error,
         BehaviorError::InvalidCodecValue {
             type_name: "BrokenBehavior",
             value: 99,
@@ -712,14 +730,14 @@ fn invalid_transition_fails_and_cleans_up_the_active_phase() {
     assert_eq!(entity_ref.get::<Plan>().unwrap().state(), PlanState::Error);
     assert!(!entity_ref.contains::<EphemeralBehavior>());
 
-    let failures = app
+    let errors = app
         .world_mut()
-        .resource_mut::<PlanFailureQueue>()
+        .resource_mut::<PlanErrorQueue>()
         .drain()
         .collect::<Vec<_>>();
     assert!(matches!(
-        failures.as_slice(),
-        [PlanFailure {
+        errors.as_slice(),
+        [PlanError {
             error: BehaviorError::BehaviorTransitionSourceMismatch { .. },
             ..
         }]
@@ -880,7 +898,7 @@ fn completed_phase_wins_over_same_frame_cancellation() {
 }
 
 #[test]
-fn recorded_behavior_error_keeps_precedence_when_remaining_work_is_cancelled() {
+fn reported_behavior_error_is_diagnosed_and_keeps_precedence_over_cancellation() {
     let mut builder = PlanBuilder::new();
     builder.begin_phase().unwrap();
     builder.push_behavior(&StatefulBehavior::new(7)).unwrap();
@@ -916,12 +934,96 @@ fn recorded_behavior_error_keeps_precedence_when_remaining_work_is_cancelled() {
     let plan = entity_ref.get::<Plan>().unwrap();
     assert_eq!(plan.state(), PlanState::Error);
     assert_eq!(plan.progress().error, 1);
-    assert_eq!(plan.progress().cancelled, 1);
+    assert_eq!(plan.progress().cancelled, 0);
     assert_eq!(
         entity_ref.get::<StatefulBehavior>().unwrap().state,
         BehaviorState::Inactive
     );
     assert!(!entity_ref.contains::<EphemeralBehavior>());
+
+    let errors = app
+        .world_mut()
+        .resource_mut::<PlanErrorQueue>()
+        .drain()
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        errors.as_slice(),
+        [PlanError {
+            error: BehaviorError::BehaviorReportedError { .. },
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn expected_failure_is_broadcast_without_entering_the_error_queue() {
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(&StatefulBehavior::new(7)).unwrap();
+    builder.push_behavior(&EphemeralBehavior::new(11)).unwrap();
+    builder.end_phase().unwrap();
+
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+    let mut outcome_reader = app
+        .world()
+        .resource::<Messages<PlanOutcome>>()
+        .get_cursor_current();
+    let entity = app.world_mut().spawn(builder.build().unwrap()).id();
+    app.update();
+
+    let run_id = app
+        .world()
+        .entity(entity)
+        .get::<Plan>()
+        .unwrap()
+        .run_id()
+        .unwrap();
+    Command::apply(
+        BehaviorTransitionBatch::from(BehaviorTransition::new(
+            entity,
+            TypeId::of::<StatefulBehavior>(),
+            BehaviorState::Start,
+            BehaviorState::Failure,
+        )),
+        app.world_mut(),
+    );
+    assert_eq!(
+        app.world()
+            .entity(entity)
+            .get::<Plan>()
+            .unwrap()
+            .current()
+            .status,
+        PhaseStatus::Failure,
+        "expected failure should terminate a concurrent phase immediately"
+    );
+    app.world_mut()
+        .write_message(PlanCancellation::for_run(entity, run_id));
+    app.update();
+
+    let plan = app.world().entity(entity).get::<Plan>().unwrap();
+    assert_eq!(plan.state(), PlanState::Failure);
+    assert_eq!(plan.current().status, PhaseStatus::Failure);
+    assert_eq!(plan.progress().failure, 1);
+    assert_eq!(plan.progress().cancelled, 1);
+    assert!(
+        app.world().resource::<PlanErrorQueue>().is_empty(),
+        "expected gameplay failure must not be diagnosed as a runtime error"
+    );
+
+    let outcomes = outcome_reader
+        .read(app.world().resource::<Messages<PlanOutcome>>())
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        outcomes,
+        vec![PlanOutcome {
+            entity,
+            run_id,
+            state: PlanState::Failure,
+        }]
+    );
 }
 
 #[test]
@@ -962,4 +1064,41 @@ fn reset_plan_receives_a_new_run_id() {
         .run_id()
         .unwrap();
     assert_ne!(first_run, second_run);
+}
+
+#[test]
+fn plan_fragments_compose_as_aligned_separate_phases() {
+    let mut first = PlanFragmentBuilder::new();
+    first.begin_phase().unwrap();
+    first
+        .push_behavior(&StatefulBehavior::new(17))
+        .unwrap()
+        .end_phase()
+        .unwrap();
+
+    let mut second = PlanFragmentBuilder::new();
+    second.begin_phase().unwrap();
+    second
+        .push_behavior(&EphemeralBehavior::new(29))
+        .unwrap()
+        .end_phase()
+        .unwrap();
+
+    let first = first.build().unwrap();
+    let second = second.build().unwrap();
+    let mut builder = PlanBuilder::new();
+    builder.push_fragment(&first).unwrap();
+    builder.push_fragment(&second).unwrap();
+    let plan = builder.build().unwrap();
+
+    assert_eq!(plan.phases().len(), 2);
+    assert_eq!(plan.behaviors().len(), 2);
+    assert_eq!(
+        StatefulBehavior::decode(plan.behavior_bytes(0).unwrap()).unwrap(),
+        StatefulBehavior::new(17)
+    );
+    assert_eq!(
+        EphemeralBehavior::decode(plan.behavior_bytes(1).unwrap()).unwrap(),
+        EphemeralBehavior::new(29)
+    );
 }

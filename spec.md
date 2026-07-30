@@ -11,7 +11,7 @@ The crate owns orchestration:
 - activating and deactivating behavior components
 - tracking terminal behavior transitions
 - advancing phases and plans
-- reporting completion and runtime failures
+- reporting completion, expected failure, and internal runtime errors
 
 User code owns behavior logic. A behavior system reads and mutates its behavior
 component, performs gameplay work, and reports lifecycle transitions.
@@ -69,8 +69,9 @@ With the default `semantics` feature, a derived behavior must also declare:
 #[semantic(kind = "MoveTo")]
 ```
 
-The derive generates `SemanticComponent` automatically. Manual behavior
-implementations must implement that trait themselves. `PlanBuilder` accepts
+The derive generates `SemanticType` and `SemanticComponent` automatically.
+Manual behavior implementations must implement both contracts themselves.
+`PlanBuilder` accepts
 only `Behavior + SemanticComponent` while the feature is enabled.
 
 ## Lifecycle States
@@ -81,8 +82,9 @@ only `Behavior + SemanticComponent` while the feature is enabled.
 - `Start`: activated this phase and awaiting user-system startup work
 - `Running`: active
 - `Success`: completed successfully
+- `Failure`: expected world conditions prevented completion
 - `Cancelled`: terminated without success
-- `Error`: failed
+- `Error`: unexpected controller or runtime error
 
 Behavior systems must report terminal state changes through
 `BehaviorTransitionBatch`. Active-to-active transitions such as
@@ -208,7 +210,7 @@ Builder invariants:
 
 - `PlanWorkQueue`
 - `PlanCompletionQueue`
-- `PlanFailureQueue`
+- `PlanErrorQueue`
 - `PlanCancellation` messages
 - `PlanOutcome` messages
 - a wrapping internal plan clock
@@ -245,30 +247,36 @@ Cancellation rules:
 - an error recorded before cancellation retains normal error-first phase precedence
 - repeated cancellation is idempotent
 - missing entities and missing plans are ignored
-- cancellation does not produce `PlanFailure`
+- cancellation does not produce `PlanError`
 
 Every admitted plan execution receives a runtime-local `PlanRunId`. Cloning or
 resetting a plan clears the ID; the next admitted execution receives a new one.
 The ID is correlation data, not a stable save or network identifier.
 
 Every execution publishes at most one `PlanOutcome { entity, run_id, state }`
-when it reaches `Success`, `Cancelled`, or `Error`. `PlanOutcome` is a Bevy
+when it reaches `Success`, `Failure`, `Cancelled`, or `Error`. `PlanOutcome` is a Bevy
 message so independent readers do not consume outcomes from each other.
 `PlanCompletionQueue` remains the entity-deduplicated single-owner drain API.
 
-## Failure Model
+## Failure and Error Model
 
-Recoverable runtime errors do not panic the Bevy app.
+Expected gameplay failure uses `BehaviorState::Failure`, propagates through
+`PhaseStatus::Failure` and `PlanState::Failure`, and publishes an ordinary
+terminal outcome. The phase fails immediately and records its still-active
+sibling slots as cancelled. Expected failure does not enter the diagnostic
+error queue.
+
+Recoverable internal runtime errors do not panic the Bevy app.
 
 When activation, decoding, or transition validation fails:
 
 - the plan becomes `PlanState::Error`
 - the current phase becomes `PhaseStatus::Error`
-- a `PlanFailure` is appended to `PlanFailureQueue`
+- a `PlanError` is appended to `PlanErrorQueue`
 - the entity is appended to `PlanCompletionQueue`
 
-Applications should drain `PlanFailureQueue` for logging, telemetry, or
-despawning failed entities.
+Applications should drain `PlanErrorQueue` for logging, telemetry, or recovery
+from malformed plans and violated runtime contracts.
 
 ## Codec Contract
 

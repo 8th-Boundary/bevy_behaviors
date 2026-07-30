@@ -300,13 +300,17 @@ fn expand_semantic_component(
     let generics = input.generics.clone();
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     Ok(quote! {
-        impl #impl_generics #crate_path::__bevy_semantics::SemanticComponent
+        impl #impl_generics #crate_path::__bevy_semantics::SemanticType
             for #ident #ty_generics #where_clause
         {
             const KIND: #crate_path::__bevy_semantics::Kind =
                 #crate_path::__bevy_semantics::kind!(#name);
             const KIND_NAME: &'static str = #name;
         }
+
+        impl #impl_generics #crate_path::__bevy_semantics::SemanticComponent
+            for #ident #ty_generics #where_clause
+        {}
     })
 }
 

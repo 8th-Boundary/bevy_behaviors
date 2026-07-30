@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
 use bevy_behaviors_derive::Behavior;
-use bevy_semantics::{semantic_kinds, SemanticComponent, Semantics};
+use bevy_semantics::{semantic_kinds, SemanticType, Semantics};
 
 use super::util::{fmt_color, fmt_vec3, fmt_yaw_deg};
 
