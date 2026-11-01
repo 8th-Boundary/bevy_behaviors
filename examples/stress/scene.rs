@@ -271,7 +271,7 @@ fn prepare_visual_scene(
     let mut bundles = Vec::with_capacity(entity_count);
     let mut colors = vec![[0.0, 0.0, 0.0, 1.0]; entity_count];
     let mut color_buffer = ShaderBuffer::from(vec![[0.0, 0.0, 0.0, 1.0]; entity_count]);
-    color_buffer.buffer_description.usage |= BufferUsages::COPY_DST;
+    color_buffer.buffer_usage |= BufferUsages::COPY_DST;
     let color_buffer_handle = color_buffers.add(color_buffer);
     let visual_material = visual_materials.add(ExtendedMaterial {
         base: StandardMaterial {
@@ -304,7 +304,8 @@ fn prepare_visual_scene(
     }
 
     if let Some(mut buffer) = color_buffers.get_mut(&color_buffer_handle) {
-        buffer.set_data(colors);
+        buffer.clear();
+        buffer.extend(colors);
     }
 
     Ok(PreparedVisualScene {
@@ -397,7 +398,7 @@ fn build_visual_bundle(
     Ok((
         Name::new(format!("Visual Cube {entity_index:05}")),
         DemoCube,
-        MeshTag(entity_index as u32),
+        MeshTag::new(entity_index as u32),
         Mesh3d(spawn_assets.cube_mesh.clone()),
         MeshMaterial3d(spawn_assets.visual_material.clone()),
         Transform::from_translation(position),
@@ -415,8 +416,10 @@ pub(crate) fn seed_visual_population(
     mut color_buffer: ResMut<InstanceColorBuffer>,
     cubes: Query<(Entity, &MeshTag), With<DemoCube>>,
 ) {
-    let mut entities: Vec<(u32, Entity)> =
-        cubes.iter().map(|(entity, tag)| (tag.0, entity)).collect();
+    let mut entities: Vec<(u32, Entity)> = cubes
+        .iter()
+        .map(|(entity, tag)| (tag.value, entity))
+        .collect();
     entities.sort_unstable_by_key(|(tag, _)| *tag);
 
     population.entities.clear();
@@ -484,7 +487,8 @@ fn ensure_visual_color_capacity(world: &mut World, min_capacity: usize) {
     {
         let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
         if let Some(mut buffer) = buffers.get_mut(&handle) {
-            buffer.set_data(vec![[0.0, 0.0, 0.0, 1.0]; next_capacity]);
+            buffer.clear();
+            buffer.extend(vec![[0.0, 0.0, 0.0, 1.0]; next_capacity]);
         };
     }
 
@@ -558,7 +562,7 @@ pub(crate) fn restart_visual_plans(
             continue;
         }
 
-        let entity_index = mesh_tag.0 as usize;
+        let entity_index = mesh_tag.value as usize;
         let base_color = visual_base_color(entity_index, *layout);
         generation.0 = generation.0.wrapping_add(1);
 

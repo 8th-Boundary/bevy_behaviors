@@ -6,7 +6,10 @@ use crate::codec::checked_align_up;
 use crate::error::BehaviorError;
 use crate::state::PlanState;
 
-use super::{BehaviorEntry, Phase, PhaseProgress, PhaseState, Plan, PlanDefinition, PlanFragment};
+use super::{
+    BehaviorEntry, Phase, PhaseProgress, PhaseState, Plan, PlanDefinition, PlanFragment,
+    RuntimeTable, WideSlotIndex,
+};
 
 /// Builder that packs behavior payloads into contiguous plan storage.
 pub struct PlanBuilder {
@@ -16,6 +19,7 @@ pub struct PlanBuilder {
     data: Vec<u8>,
     open_phase_start: Option<usize>,
     max_alignment: usize,
+    compact_runtime: bool,
 }
 
 impl Default for PlanBuilder {
@@ -35,6 +39,7 @@ impl PlanBuilder {
             data: Vec::new(),
             open_phase_start: None,
             max_alignment: 1,
+            compact_runtime: false,
         }
     }
 
@@ -42,6 +47,13 @@ impl PlanBuilder {
     #[inline]
     pub fn with_phase_capacity(mut self, n: usize) -> Self {
         self.phases.reserve(n);
+        self
+    }
+
+    /// Deduplicate per-type runtime operations to reduce unique-plan memory.
+    /// This adds an indirection during phase entry and exit.
+    pub fn with_compact_runtime(mut self) -> Self {
+        self.compact_runtime = true;
         self
     }
 
@@ -241,16 +253,63 @@ impl PlanBuilder {
             self.end_phase()?;
         }
 
+        let wide_slots = self.phases.iter().any(|phase| phase.len() > 8).then(|| {
+            self.phases
+                .iter()
+                .map(|phase| {
+                    (phase.len() > 8).then(|| {
+                        self.behaviors[phase.start as usize..phase.end as usize]
+                            .iter()
+                            .enumerate()
+                            .map(|(slot, entry)| (entry.type_id, slot as u16))
+                            .collect()
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let runtime = if self.compact_runtime {
+            let mut operation_types = SmallVec::<[core::any::TypeId; 8]>::new();
+            let mut operations = SmallVec::<[BehaviorRuntimeInfo; 8]>::new();
+            let mut operation_index = Vec::with_capacity(self.runtime.len());
+            let mut wide_types = (self.runtime.len() > 32).then(std::collections::HashMap::new);
+            for (entry, operation) in self.behaviors.iter().zip(&self.runtime) {
+                let index = if let Some(types) = &mut wide_types {
+                    *types.entry(entry.type_id).or_insert_with(|| {
+                        let index = operations.len() as u32;
+                        operations.push(*operation);
+                        index
+                    })
+                } else if let Some(index) = operation_types
+                    .iter()
+                    .position(|kind| *kind == entry.type_id)
+                {
+                    index as u32
+                } else {
+                    let index = operations.len() as u32;
+                    operation_types.push(entry.type_id);
+                    operations.push(*operation);
+                    index
+                };
+                operation_index.push(index);
+            }
+            RuntimeTable::Compact {
+                indices: Arc::from(operation_index),
+                operations: Arc::from(operations.into_vec()),
+            }
+        } else {
+            RuntimeTable::Direct(Arc::from(self.runtime.into_vec()))
+        };
         Ok(Plan {
             state: PlanState::Inactive,
             current: PhaseState::default(),
             progress: PhaseProgress::default(),
-            definition: PlanDefinition {
+            definition: Arc::new(PlanDefinition {
                 phases: Arc::from(self.phases.into_vec()),
                 behaviors: Arc::from(self.behaviors.into_vec()),
                 data: Arc::from(self.data),
-                runtime: Arc::from(self.runtime.into_vec()),
-            },
+                runtime,
+                wide_slots: wide_slots.map(|slots| Arc::new(WideSlotIndex(slots))),
+            }),
             current_states: SmallVec::new(),
             run_id: None,
             outcome_reported: false,

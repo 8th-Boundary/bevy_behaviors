@@ -6,7 +6,10 @@ use syn::{
     FieldsNamed, LitStr, Result, Type, TypePath,
 };
 
-#[proc_macro_derive(Behavior, attributes(behavior_state, behavior_policy, semantic))]
+#[proc_macro_derive(
+    Behavior,
+    attributes(behavior_state, behavior_policy, behavior_reuse, semantic)
+)]
 pub fn derive_behavior(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match expand_behavior(&input) {
@@ -90,6 +93,32 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
     }
 
     let state_field = &fields[state_index];
+    for field in &fields {
+        let mut seen_reuse = false;
+        for attr in field
+            .attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("behavior_reuse"))
+        {
+            if !matches!(attr.meta, syn::Meta::Path(_)) || seen_reuse {
+                return Err(Error::new_spanned(
+                    attr,
+                    "expected one `#[behavior_reuse]` without arguments",
+                ));
+            }
+            seen_reuse = true;
+        }
+    }
+    if state_field
+        .attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("behavior_reuse"))
+    {
+        return Err(Error::new_spanned(
+            state_field,
+            "the behavior state field cannot use `#[behavior_reuse]`",
+        ));
+    }
     let state_ident = state_field
         .ident
         .as_ref()
@@ -112,13 +141,27 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
         .iter()
         .map(|field| &field.ty)
         .collect::<Vec<_>>();
+    let reusable = codec_fields
+        .iter()
+        .map(|field| {
+            field
+                .attrs
+                .iter()
+                .any(|attr| attr.path().is_ident("behavior_reuse"))
+        })
+        .collect::<Vec<_>>();
     let mut generics = input.generics.clone();
     {
         let where_clause = generics.make_where_clause();
-        for ty in &codec_field_types {
+        for (ty, reuse) in codec_field_types.iter().zip(&reusable) {
             where_clause
                 .predicates
                 .push(syn::parse_quote!(#ty: #crate_path::BehaviorFieldCodec));
+            if *reuse {
+                where_clause
+                    .predicates
+                    .push(syn::parse_quote!(#ty: #crate_path::ReusableBehaviorField));
+            }
         }
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
@@ -224,6 +267,44 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
         }
     });
 
+    let prepare_fields = codec_field_idents.iter().zip(codec_field_types.iter()).zip(reusable.iter()).map(|((ident, ty), reuse)| {
+        let prepare = if *reuse {
+            quote!(<#ty as #crate_path::ReusableBehaviorField>::prepare(bytes, &mut cursor)?)
+        } else {
+            quote!(<#ty as #crate_path::BehaviorFieldCodec>::decode(bytes, &mut cursor)?)
+        };
+        quote! {
+            cursor = #crate_path::align_up(cursor, <#ty as #crate_path::BehaviorFieldCodec>::ALIGN);
+            if cursor > bytes.len() {
+                return Err(#crate_path::BehaviorError::CodecBufferTooSmall {
+                    operation: "aligning a decoded behavior field", needed: cursor, available: bytes.len(),
+                });
+            }
+            let #ident = #prepare;
+        }
+    });
+    let commit_fields = codec_field_idents.iter().zip(codec_field_types.iter()).zip(reusable.iter()).map(|((ident, ty), reuse)| {
+        if *reuse {
+            quote!(<#ty as #crate_path::ReusableBehaviorField>::apply_prepared(&mut self.#ident, #ident);)
+        } else {
+            quote!(self.#ident = #ident;)
+        }
+    });
+    let decode_into = if reusable.iter().any(|reuse| *reuse) {
+        quote! {
+            #[inline]
+            fn decode_into(&mut self, bytes: &[u8]) -> ::core::result::Result<(), #crate_path::BehaviorError> {
+                let mut cursor = 0usize;
+                #(#prepare_fields)*
+                #(#commit_fields)*
+                self.#state_ident = #crate_path::BehaviorState::Inactive;
+                Ok(())
+            }
+        }
+    } else {
+        quote!()
+    };
+
     Ok(quote! {
         impl #impl_generics #crate_path::Behavior for #ident #ty_generics #where_clause {
             const POLICY: #crate_path::BehaviorPolicy = #policy;
@@ -264,6 +345,8 @@ fn expand_behavior(input: &DeriveInput) -> Result<proc_macro2::TokenStream> {
                     #(#build_fields),*
                 })
             }
+
+            #decode_into
 
             #[inline]
             fn state(&self) -> #crate_path::BehaviorState {

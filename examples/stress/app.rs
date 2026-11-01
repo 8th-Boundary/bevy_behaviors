@@ -4,6 +4,7 @@ use bevy::{
     dev_tools::fps_overlay::FpsOverlayPlugin,
     mesh::MeshTag,
     pbr::MaterialPlugin,
+    picking::hover::Hovered,
     prelude::*,
     render::{
         render_asset::RenderAssets,
@@ -11,6 +12,8 @@ use bevy::{
         storage::{GpuShaderBuffer, ShaderBuffer},
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
     },
+    ui::Pressed,
+    ui_widgets::Button,
 };
 use bevy_behaviors::prelude::*;
 use bevy_ecs::schedule::{ApplyDeferred, IntoScheduleConfigs};
@@ -88,14 +91,14 @@ enum VisualControlAction {
 const PANEL_BG: Color = Color::srgba(0.03, 0.04, 0.05, 0.86);
 const BUTTON_TEXT: Color = Color::WHITE;
 
-fn button_color(action: VisualControlAction, interaction: Interaction) -> Color {
-    match (action, interaction) {
-        (VisualControlAction::Add(_), Interaction::Pressed) => Color::srgb(0.10, 0.38, 0.23),
-        (VisualControlAction::Add(_), Interaction::Hovered) => Color::srgb(0.18, 0.48, 0.30),
-        (VisualControlAction::Add(_), Interaction::None) => Color::srgb(0.14, 0.35, 0.22),
-        (VisualControlAction::Remove(_), Interaction::Pressed) => Color::srgb(0.36, 0.12, 0.10),
-        (VisualControlAction::Remove(_), Interaction::Hovered) => Color::srgb(0.52, 0.18, 0.15),
-        (VisualControlAction::Remove(_), Interaction::None) => Color::srgb(0.42, 0.14, 0.12),
+fn button_color(action: VisualControlAction, pressed: bool, hovered: bool) -> Color {
+    match (action, pressed, hovered) {
+        (VisualControlAction::Add(_), true, _) => Color::srgb(0.10, 0.38, 0.23),
+        (VisualControlAction::Add(_), false, true) => Color::srgb(0.18, 0.48, 0.30),
+        (VisualControlAction::Add(_), false, false) => Color::srgb(0.14, 0.35, 0.22),
+        (VisualControlAction::Remove(_), true, _) => Color::srgb(0.36, 0.12, 0.10),
+        (VisualControlAction::Remove(_), false, true) => Color::srgb(0.52, 0.18, 0.15),
+        (VisualControlAction::Remove(_), false, false) => Color::srgb(0.42, 0.14, 0.12),
     }
 }
 
@@ -117,6 +120,7 @@ fn compact_amount(amount: usize) -> String {
 fn control_button(action: VisualControlAction) -> impl Bundle {
     (
         Button,
+        Hovered::default(),
         Node {
             width: Val::Px(110.0),
             height: Val::Px(38.0),
@@ -126,7 +130,7 @@ fn control_button(action: VisualControlAction) -> impl Bundle {
             ..default()
         },
         BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.35)),
-        BackgroundColor(button_color(action, Interaction::None)),
+        BackgroundColor(button_color(action, false, false)),
         action,
         children![(
             Text::new(button_label(action)),
@@ -227,14 +231,19 @@ fn setup_visual_entity_controls(mut commands: Commands, config: Res<config::Benc
 fn update_visual_entity_controls(
     mut commands: Commands,
     mut buttons: Query<
-        (&Interaction, &VisualControlAction, &mut BackgroundColor),
-        (Changed<Interaction>, With<Button>),
+        (
+            Option<Ref<Pressed>>,
+            &Hovered,
+            &VisualControlAction,
+            &mut BackgroundColor,
+        ),
+        With<Button>,
     >,
 ) {
-    for (interaction, action, mut color) in &mut buttons {
-        *color = button_color(*action, *interaction).into();
+    for (pressed, hovered, action, mut color) in &mut buttons {
+        *color = button_color(*action, pressed.is_some(), hovered.0).into();
 
-        if *interaction != Interaction::Pressed {
+        if !pressed.is_some_and(|pressed| pressed.is_added()) {
             continue;
         }
 
@@ -301,7 +310,7 @@ fn extract_instance_colors(
         mark_dirty_range(&mut extracted.dirty_chunks, 0, color_buffer.len);
 
         for (mesh_tag, tint) in &tints {
-            if let Some(slot) = extracted.colors.get_mut(mesh_tag.0 as usize) {
+            if let Some(slot) = extracted.colors.get_mut(mesh_tag.value as usize) {
                 *slot = tint.current_linear();
             }
         }
@@ -310,8 +319,8 @@ fn extract_instance_colors(
     }
 
     for (mesh_tag, tint) in &changed_tints {
-        let slot_index = mesh_tag.0 as usize;
-        if let Some(slot) = extracted.colors.get_mut(mesh_tag.0 as usize) {
+        let slot_index = mesh_tag.value as usize;
+        if let Some(slot) = extracted.colors.get_mut(mesh_tag.value as usize) {
             *slot = tint.current_linear();
             mark_dirty_slot(&mut extracted.dirty_chunks, slot_index);
         }

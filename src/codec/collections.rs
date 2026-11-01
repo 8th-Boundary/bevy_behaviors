@@ -91,19 +91,31 @@ where
 
     #[inline]
     fn decode(bytes: &[u8], cursor: &mut usize) -> Result<Self, BehaviorError> {
-        let mut values = Vec::with_capacity(N);
-        for _ in 0..N {
-            *cursor =
-                checked_align_up(*cursor, T::ALIGN).ok_or(BehaviorError::ArithmeticOverflow {
+        let mut error = None;
+        let values: [Option<T>; N] = core::array::from_fn(|_| {
+            if error.is_some() {
+                return None;
+            }
+            let result = checked_align_up(*cursor, T::ALIGN)
+                .ok_or(BehaviorError::ArithmeticOverflow {
                     operation: "aligning an array behavior field",
-                })?;
-            values.push(T::decode(bytes, cursor)?);
+                })
+                .and_then(|aligned| {
+                    *cursor = aligned;
+                    T::decode(bytes, cursor)
+                });
+            match result {
+                Ok(value) => Some(value),
+                Err(cause) => {
+                    error = Some(cause);
+                    None
+                }
+            }
+        });
+        if let Some(error) = error {
+            return Err(error);
         }
-        values
-            .try_into()
-            .map_err(|_| BehaviorError::ArithmeticOverflow {
-                operation: "constructing a decoded behavior array",
-            })
+        Ok(values.map(|value| value.expect("all array elements decoded successfully")))
     }
 }
 

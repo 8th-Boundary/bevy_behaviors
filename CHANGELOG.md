@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased - workspace Bevy 0.20
+
+- Workspace source targets Bevy 0.20; this entry does not change the compatibility of previously published releases. The stable-ID dependency now resolves to the workspace source.
+
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
@@ -9,6 +14,16 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Added event-driven and staggered decision wakeups, typed three-behavior
+  lifecycle batches, and opt-in entity-grouped cross-type reduction.
+- Added worker-local parallel transition producers, configurable parallel
+  orchestration, typed two-behavior lifecycle batches, template bindings, and
+  optional compact per-type runtime operations.
+- Added opt-in transactional reuse of `String` and primitive vector fields in
+  derived behaviors.
+- Added retained per-type transition queues, stale-safe transition tokens,
+  opt-in typed lifecycle processing, sparse active tracking, and a reusable
+  `Behavior::decode_into` hook.
 - Added distinct expected gameplay failure across `BehaviorState`,
   `PhaseStatus`, `PlanState`, and `PlanOutcome`.
 - Added composable packed `PlanFragment` and `PlanFragmentBuilder` support.
@@ -16,6 +31,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Reduced dense transition grouping and parallel plan-driving overhead.
+- Active tracking now uses reported transitions and removal events; callers
+  changing state without reporting it must explicitly reconcile the set.
+- Updated development compatibility to Bevy 0.20 and the sibling
+  `bevy_semantics` 0.4 crate.
+- Reduced idle admission scans, shared plan memory, allocation during fixed
+  array decoding, and repeated semantic registration work.
 - Internal codec, registration, validation, and controller errors now use
   `PlanError` and `PlanErrorQueue`.
 - `BehaviorState::Error` reports a diagnosable internal execution error;

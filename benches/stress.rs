@@ -18,6 +18,18 @@ mod util;
 const FRAMES_PER_SAMPLE: usize = 32;
 
 fn main() {
+    if let Ok(value) = std::env::var("BEHAVIORS_BENCH_THREADS") {
+        let threads: usize = value
+            .parse()
+            .expect("BEHAVIORS_BENCH_THREADS must be a positive integer");
+        assert!(threads > 0, "BEHAVIORS_BENCH_THREADS must be positive");
+        bevy_tasks::ComputeTaskPool::get_or_init(|| {
+            bevy_tasks::TaskPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+        });
+        println!("compute workers: {threads}");
+    }
     behaviors::verify_semantic_identities();
 
     let config = config::BenchConfig::from_env("cargo bench -p bevy_behaviors --bench stress");
@@ -32,10 +44,24 @@ fn main() {
         FRAMES_PER_SAMPLE
     );
 
+    if std::env::var_os("BEHAVIORS_BENCH_DESCRIBE").is_some() {
+        describe_workload(&config);
+        return;
+    }
+
     let mut criterion = Criterion::default()
-        .warm_up_time(Duration::from_secs(1))
-        .measurement_time(Duration::from_secs(3))
-        .sample_size(20);
+        .warm_up_time(Duration::from_millis(500))
+        .measurement_time(Duration::from_secs(2))
+        .sample_size(10)
+        .without_plots();
+    if let Ok(filter) = std::env::var("BEHAVIORS_BENCH_FILTER") {
+        criterion = criterion.with_filter(filter);
+    }
+    if let Ok(name) = std::env::var("BEHAVIORS_BENCH_SAVE_BASELINE") {
+        criterion = criterion.save_baseline(name);
+    } else if let Ok(name) = std::env::var("BEHAVIORS_BENCH_COMPARE_BASELINE") {
+        criterion = criterion.retain_baseline(name, true);
+    }
 
     bench_app_construction(&mut criterion, &config);
     bench_scene_preparation(&mut criterion, &config);
@@ -47,6 +73,33 @@ fn main() {
     bench_plan_cancellation(&mut criterion, &config);
 
     criterion.final_summary();
+}
+
+fn describe_workload(config: &config::BenchConfig) {
+    let mut app = build_activation_app(config);
+    if std::env::var_os("BEHAVIORS_BENCH_PRELOADED").is_some() {
+        let setup = scene::prepare_preloaded_bench_setup(config)
+            .expect("failed to prepare benchmark scene");
+        app.world_mut().spawn_batch(setup.bundles);
+    } else {
+        let setup = scene::prepare_bench_setup(config).expect("failed to prepare benchmark scene");
+        app.world_mut().spawn_batch(setup.bundles);
+    }
+    app.update();
+    let mut query = app
+        .world_mut()
+        .query_filtered::<&Plan, With<scene::BenchEntity>>();
+    let mut phase_slots = 0usize;
+    let mut active_slots = 0usize;
+    let mut completed_plans = 0usize;
+    let mut inactive_plans = 0usize;
+    for plan in query.iter(app.world()) {
+        phase_slots += usize::from(plan.progress().total);
+        active_slots += usize::from(plan.progress().running);
+        completed_plans += usize::from(plan.state().is_terminal());
+        inactive_plans += usize::from(plan.state() == PlanState::Inactive);
+    }
+    println!("after first update: {phase_slots} current-phase slots, {active_slots} active slots, {completed_plans} terminal plans, {inactive_plans} reset/inactive plans");
 }
 
 fn build_app(config: &config::BenchConfig) -> App {
@@ -69,6 +122,27 @@ fn build_app_with_startup(config: &config::BenchConfig, include_startup: bool) -
     app.insert_resource(*config);
     app.insert_resource(stats::BenchStats::default());
     app.add_plugins(BehaviorsPlugin);
+    app.register_behavior_transitions::<behaviors::Translate>()
+        .register_behavior_transitions::<behaviors::Rotate>()
+        .register_behavior_transitions::<behaviors::Scale>()
+        .register_behavior_transitions::<behaviors::Tint>();
+    if std::env::var_os("BEHAVIORS_BENCH_TYPED_LIFECYCLE").is_some() {
+        app.register_behavior_lifecycle::<behaviors::Translate>()
+            .register_behavior_lifecycle::<behaviors::Rotate>()
+            .register_behavior_lifecycle::<behaviors::Scale>()
+            .register_behavior_lifecycle::<behaviors::Tint>();
+    }
+    if std::env::var_os("BEHAVIORS_BENCH_PREWARM").is_some() {
+        behaviors::register_stress_semantics(&mut app);
+    }
+    if std::env::var_os("BEHAVIORS_BENCH_TYPED_PAIRS").is_some() {
+        app.register_behavior_pair::<behaviors::Translate, behaviors::Rotate>()
+            .register_behavior_pair::<behaviors::Translate, behaviors::Scale>()
+            .register_behavior_pair::<behaviors::Translate, behaviors::Tint>()
+            .register_behavior_pair::<behaviors::Rotate, behaviors::Scale>()
+            .register_behavior_pair::<behaviors::Rotate, behaviors::Tint>()
+            .register_behavior_pair::<behaviors::Scale, behaviors::Tint>();
+    }
     if include_startup {
         app.add_systems(Startup, setup_bench_world_silent);
     }
@@ -104,13 +178,13 @@ fn bench_loop_updates(c: &mut Criterion, config: &config::BenchConfig) {
     group.bench_function(
         BenchmarkId::new("steady_state", config_label(config)),
         |b| {
-            b.iter_batched(
+            b.iter_batched_ref(
                 || {
                     let mut app = build_app(config);
                     app.update();
                     app
                 },
-                |mut app| {
+                |app| {
                     for _ in 0..FRAMES_PER_SAMPLE {
                         app.update();
                     }
@@ -132,9 +206,11 @@ fn bench_app_construction(c: &mut Criterion, config: &config::BenchConfig) {
     group.throughput(Throughput::Elements(1));
 
     group.bench_function(BenchmarkId::new("build_app", config_label(config)), |b| {
-        b.iter(|| {
-            let _ = black_box(build_app(config));
-        });
+        b.iter_batched(
+            || (),
+            |()| black_box(build_app(config)),
+            BatchSize::LargeInput,
+        );
     });
 
     group.finish();
@@ -145,11 +221,16 @@ fn bench_scene_preparation(c: &mut Criterion, config: &config::BenchConfig) {
     group.throughput(Throughput::Elements(config.entities as u64));
 
     group.bench_function(BenchmarkId::new("build_data", config_label(config)), |b| {
-        b.iter(|| {
-            let setup =
-                scene::prepare_bench_setup(config).expect("failed to prepare benchmark scene data");
-            let _ = black_box(setup);
-        });
+        b.iter_batched(
+            || (),
+            |()| {
+                black_box(
+                    scene::prepare_bench_setup(config)
+                        .expect("failed to prepare benchmark scene data"),
+                )
+            },
+            BatchSize::LargeInput,
+        );
     });
 
     group.finish();
@@ -165,7 +246,7 @@ fn bench_spawn_application(c: &mut Criterion, config: &config::BenchConfig) {
             |setup| {
                 let mut world = World::default();
                 world.spawn_batch(setup.bundles);
-                let _ = black_box(world);
+                black_box(world)
             },
             BatchSize::LargeInput,
         );
@@ -179,9 +260,9 @@ fn bench_first_activation(c: &mut Criterion, config: &config::BenchConfig) {
     group.throughput(Throughput::Elements(config.entities as u64));
 
     group.bench_function(
-        BenchmarkId::new("activation_only", config_label(config)),
+        BenchmarkId::new("first_update", config_label(config)),
         |b| {
-            b.iter_batched(
+            b.iter_batched_ref(
                 || {
                     let setup = scene::prepare_bench_setup(config)
                         .expect("failed to prepare benchmark scene data");
@@ -189,7 +270,7 @@ fn bench_first_activation(c: &mut Criterion, config: &config::BenchConfig) {
                     app.world_mut().spawn_batch(setup.bundles);
                     app
                 },
-                |mut app| {
+                |app| {
                     app.update();
                     let loops_completed =
                         app.world().resource::<stats::BenchStats>().loops_completed;
@@ -208,9 +289,9 @@ fn bench_first_activation_preloaded(c: &mut Criterion, config: &config::BenchCon
     group.throughput(Throughput::Elements(config.entities as u64));
 
     group.bench_function(
-        BenchmarkId::new("activation_only_preloaded", config_label(config)),
+        BenchmarkId::new("first_update_preloaded", config_label(config)),
         |b| {
-            b.iter_batched(
+            b.iter_batched_ref(
                 || {
                     let setup = scene::prepare_preloaded_bench_setup(config)
                         .expect("failed to prepare benchmark scene data");
@@ -218,7 +299,7 @@ fn bench_first_activation_preloaded(c: &mut Criterion, config: &config::BenchCon
                     app.world_mut().spawn_batch(setup.bundles);
                     app
                 },
-                |mut app| {
+                |app| {
                     app.update();
                     let loops_completed =
                         app.world().resource::<stats::BenchStats>().loops_completed;
@@ -237,9 +318,9 @@ fn bench_first_activation_semantics_prewarmed(c: &mut Criterion, config: &config
     group.throughput(Throughput::Elements(config.entities as u64));
 
     group.bench_function(
-        BenchmarkId::new("activation_only", config_label(config)),
+        BenchmarkId::new("first_update", config_label(config)),
         |b| {
-            b.iter_batched(
+            b.iter_batched_ref(
                 || {
                     let setup = scene::prepare_bench_setup(config)
                         .expect("failed to prepare benchmark scene data");
@@ -247,7 +328,7 @@ fn bench_first_activation_semantics_prewarmed(c: &mut Criterion, config: &config
                     app.world_mut().spawn_batch(setup.bundles);
                     app
                 },
-                |mut app| {
+                |app| {
                     app.update();
                     let loops_completed =
                         app.world().resource::<stats::BenchStats>().loops_completed;
@@ -266,26 +347,30 @@ fn bench_plan_cancellation(c: &mut Criterion, config: &config::BenchConfig) {
     group.throughput(Throughput::Elements(config.entities as u64));
 
     for targeted in [false, true] {
+        let mut validation = prepare_cancellation_app(config, targeted);
+        validation.update();
+        let mut query = validation
+            .world_mut()
+            .query_filtered::<&Plan, With<scene::BenchEntity>>();
+        assert_eq!(
+            query
+                .iter(validation.world())
+                .filter(|plan| plan.state() == PlanState::Cancelled)
+                .count(),
+            config.entities
+        );
         let label = if targeted {
             "targeted_run"
         } else {
             "current_run"
         };
         group.bench_function(BenchmarkId::new(label, config_label(config)), |b| {
-            b.iter_batched(
+            b.iter_batched_ref(
                 || prepare_cancellation_app(config, targeted),
-                |mut app| {
+                |app| {
                     app.update();
 
-                    let mut query = app
-                        .world_mut()
-                        .query_filtered::<&Plan, With<scene::BenchEntity>>();
-                    let cancelled = query
-                        .iter(app.world())
-                        .filter(|plan| plan.state() == PlanState::Cancelled)
-                        .count();
-                    assert_eq!(cancelled, config.entities);
-                    black_box(cancelled);
+                    black_box(app.world());
                 },
                 BatchSize::LargeInput,
             );

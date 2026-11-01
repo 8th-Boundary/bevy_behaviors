@@ -1,9 +1,13 @@
 pub use crate::{
-    align_up, padding_for, push_aligned_bytes, Behavior, BehaviorEntry, BehaviorError,
-    BehaviorFieldCodec, BehaviorPolicy, BehaviorState, BehaviorTransition, BehaviorTransitionBatch,
-    BehaviorsPlugin, BehaviorsSet, Phase, PhaseProgress, PhaseState, PhaseStatus, Plan,
+    align_up, padding_for, push_aligned_bytes, ActiveBehaviorAppExt, ActiveBehaviors, Behavior,
+    BehaviorEntry, BehaviorError, BehaviorFieldCodec, BehaviorLifecycleAppExt, BehaviorParallelism,
+    BehaviorPolicy, BehaviorSchedules, BehaviorState, BehaviorTransition, BehaviorTransitionAppExt,
+    BehaviorTransitionBatch, BehaviorTransitionToken, BehaviorTransitionWriter, BehaviorsPlugin,
+    BehaviorsSet, DecisionQueue, DecisionSchedulingPlugin, ParallelBehaviorTransitionSink,
+    ParallelBehaviorTransitionWriter, Phase, PhaseProgress, PhaseState, PhaseStatus, Plan,
     PlanBuilder, PlanCancellation, PlanCompletionQueue, PlanError, PlanErrorQueue, PlanFragment,
     PlanFragmentBuilder, PlanOutcome, PlanRunId, PlanState, PlanWorkQueue,
+    UnifiedBehaviorTransitions,
 };
 
 #[cfg(feature = "semantics")]

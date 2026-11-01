@@ -163,6 +163,10 @@ Plan definition fields are private. Callers inspect them through:
 `behavior_bytes_mut` uses copy-on-write and is intended for controlled runtime
 patching. The caller must preserve the codec format.
 
+`bind_behavior` encodes a value into an existing same-type, same-size slot.
+It leaves the plan unchanged on failure and shares the template's immutable
+phase and behavior metadata.
+
 Behavior metadata retains both runtime-local `TypeId` and stable `Kind` when
 semantic integration is enabled. It never contains Bevy `ComponentId`, which
 is world-local.
@@ -229,6 +233,20 @@ Schedule flow:
 8. Each newly terminal execution publishes exactly one `PlanOutcome`.
 
 The work and completion queues deduplicate entities.
+
+Typed transition writers reduce before plan control. Parallel producers retain
+worker-local buffers; submissions for an individual entity must be ordered on
+one worker. Parallel reduction preserves that per-entity order. Parallel
+orchestration is opt-in through `BehaviorParallelism`.
+
+Typed lifecycle registration may batch resident single-behavior phases and
+registered pairs of state-based behaviors. Ordered fallback remains available
+for other phases, missing components, and semantic registration. Entry failure
+rolls back already-entered siblings in reverse order.
+
+Sparse active tracking is maintained by lifecycle operations, reported terminal
+transitions, and component-removal events. Applications that mutate behavior
+state without reporting the transition must explicitly reconcile the set.
 
 ## External Cancellation and Outcomes
 

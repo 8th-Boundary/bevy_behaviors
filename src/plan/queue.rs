@@ -3,10 +3,101 @@ use bevy_ecs::prelude::Resource;
 
 use crate::error::BehaviorError;
 
+// Per-wave membership optimized for the usual densely allocated entity IDs.
+// Epochs make clearing independent of capacity. Sparse or recycled IDs with
+// the same index in one wave remain correct via the fallback set.
+#[derive(Debug, Clone)]
+pub(crate) struct EntityWaveSet {
+    slots: Vec<Option<(Entity, u64)>>,
+    sparse: EntityHashSet,
+    epoch: u64,
+}
+
+impl Default for EntityWaveSet {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            sparse: EntityHashSet::default(),
+            epoch: 1,
+        }
+    }
+}
+
+impl EntityWaveSet {
+    pub(crate) fn insert(&mut self, entity: Entity) -> bool {
+        let index = entity.index_u32() as usize;
+        if index < self.slots.len().saturating_mul(2).saturating_add(1024) && index < 16_000_000 {
+            if index >= self.slots.len() {
+                self.slots.resize(index + 1, None);
+            }
+            match self.slots[index] {
+                Some((stored, epoch)) if epoch == self.epoch => {
+                    if stored == entity {
+                        return false;
+                    }
+                    return self.sparse.insert(entity);
+                }
+                _ => {
+                    // This ID may have entered the sparse set before the dense
+                    // range grew during this wave.
+                    if !self.sparse.is_empty() && self.sparse.contains(&entity) {
+                        return false;
+                    }
+                    self.slots[index] = Some((entity, self.epoch));
+                    return true;
+                }
+            }
+        }
+        self.sparse.insert(entity)
+    }
+
+    pub(crate) fn contains(&self, entity: Entity) -> bool {
+        self.slots
+            .get(entity.index_u32() as usize)
+            .and_then(|slot| *slot)
+            .is_some_and(|(stored, epoch)| stored == entity && epoch == self.epoch)
+            || self.sparse.contains(&entity)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.sparse.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.slots.fill(None);
+            self.epoch = 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod wave_tests {
+    use super::EntityWaveSet;
+    use bevy_ecs::{entity::Entity, world::World};
+
+    #[test]
+    fn deduplicates_recycled_and_sparse_entities_across_waves() {
+        let mut world = World::new();
+        let old = world.spawn_empty().id();
+        let new =
+            Entity::from_index_and_generation(old.index(), old.generation().after_versions(1));
+        let sparse = Entity::from_raw_u32(20_000_000).unwrap();
+        let mut set = EntityWaveSet::default();
+        for entity in [old, new, sparse] {
+            assert!(set.insert(entity));
+            assert!(!set.insert(entity));
+        }
+        set.clear();
+        for entity in [new, old, sparse] {
+            assert!(set.insert(entity));
+            assert!(!set.insert(entity));
+        }
+    }
+}
+
 /// Deduplicated queue of plans requiring orchestration work.
 #[derive(Debug, Clone, Default, Resource)]
 pub struct PlanWorkQueue {
-    dirty: EntityHashSet,
+    dirty: EntityWaveSet,
     work: Vec<Entity>,
 }
 
@@ -42,7 +133,7 @@ impl PlanWorkQueue {
 /// Deduplicated queue of plans that reached a terminal state.
 #[derive(Debug, Clone, Default, Resource)]
 pub struct PlanCompletionQueue {
-    dirty: EntityHashSet,
+    dirty: EntityWaveSet,
     work: Vec<Entity>,
 }
 

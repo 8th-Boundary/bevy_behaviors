@@ -1,11 +1,16 @@
 use bevy_ecs::entity::Entity;
 use bevy_ecs::prelude::{Commands, Component};
 use smallvec::SmallVec;
+use std::collections::HashMap;
 use std::fmt;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use crate::behavior::BehaviorRuntimeInfo;
 use crate::error::BehaviorError;
+use crate::lifecycle::{
+    EnterRequest, ExitRequest, LifecycleBatches, LifecycleRegistry, PairRequest,
+};
 pub use crate::state::PlanState;
 use crate::state::{BehaviorState, BehaviorTransition, PhaseStatus};
 
@@ -14,8 +19,10 @@ mod commands;
 mod queue;
 
 pub use builder::{PlanBuilder, PlanFragmentBuilder};
-pub(crate) use commands::report_plan_error;
-use commands::{ApplyPhaseEnter, ApplyPhaseExit};
+pub(crate) use commands::ApplyPhaseEnter;
+use commands::ApplyPhaseExit;
+pub(crate) use commands::{report_activation_error, report_marked_plan_error, report_plan_error};
+pub(crate) use queue::EntityWaveSet;
 pub use queue::{PlanCompletionQueue, PlanError, PlanErrorQueue, PlanWorkQueue};
 
 /// Runtime-local identity of one execution of an entity-owned plan.
@@ -24,24 +31,33 @@ pub use queue::{PlanCompletionQueue, PlanError, PlanErrorQueue, PlanWorkQueue};
 /// value when the plan is next admitted for execution.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PlanRunId(u64);
+pub struct PlanRunId(NonZeroU64);
+
+/// Identifies one behavior slot in a particular execution and phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BehaviorTransitionToken {
+    pub(crate) run_id: PlanRunId,
+    pub(crate) phase_index: u32,
+    pub(crate) slot: u16,
+    pub(crate) type_id: core::any::TypeId,
+}
 
 impl PlanRunId {
     #[inline]
     pub(crate) const fn from_raw(value: u64) -> Self {
-        Self(value)
+        Self(NonZeroU64::new(value).expect("plan run IDs must be nonzero"))
     }
 
     /// Return the runtime-local integer representation.
     #[inline]
     pub const fn as_u64(self) -> u64 {
-        self.0
+        self.0.get()
     }
 }
 
 impl fmt::Display for PlanRunId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.0.get().fmt(f)
     }
 }
 
@@ -152,11 +168,45 @@ impl PhaseProgress {
 }
 
 #[derive(Clone, Default)]
-struct PlanDefinition {
-    phases: Arc<[Phase]>,
-    behaviors: Arc<[BehaviorEntry]>,
-    data: Arc<[u8]>,
-    runtime: Arc<[BehaviorRuntimeInfo]>,
+pub(crate) struct PlanDefinition {
+    pub(crate) phases: Arc<[Phase]>,
+    pub(crate) behaviors: Arc<[BehaviorEntry]>,
+    pub(crate) data: Arc<[u8]>,
+    pub(crate) runtime: RuntimeTable,
+    pub(crate) wide_slots: Option<Arc<WideSlotIndex>>,
+}
+
+pub(crate) struct WideSlotIndex(pub(crate) Vec<Option<HashMap<core::any::TypeId, u16>>>);
+
+#[derive(Clone)]
+pub(crate) enum RuntimeTable {
+    Direct(Arc<[BehaviorRuntimeInfo]>),
+    Compact {
+        indices: Arc<[u32]>,
+        operations: Arc<[BehaviorRuntimeInfo]>,
+    },
+}
+
+impl Default for RuntimeTable {
+    fn default() -> Self {
+        Self::Direct(Arc::default())
+    }
+}
+
+impl PlanDefinition {
+    #[inline]
+    fn runtime_at(&self, index: usize) -> Option<BehaviorRuntimeInfo> {
+        match &self.runtime {
+            RuntimeTable::Direct(runtime) => runtime.get(index).copied(),
+            RuntimeTable::Compact {
+                indices,
+                operations,
+            } => indices
+                .get(index)
+                .and_then(|operation| operations.get(*operation as usize))
+                .copied(),
+        }
+    }
 }
 
 /// Immutable packed behavior-plan segment produced by one primitive Think task.
@@ -215,14 +265,24 @@ impl PlanFragment {
 /// does not copy its encoded payloads. A clone always starts with fresh,
 /// inactive runtime state.
 #[derive(Component)]
+#[component(on_add = enqueue_added_plan)]
 pub struct Plan {
     state: PlanState,
     current: PhaseState,
     progress: PhaseProgress,
-    definition: PlanDefinition,
+    definition: Arc<PlanDefinition>,
     current_states: SmallVec<[BehaviorState; 16]>,
     run_id: Option<PlanRunId>,
     outcome_reported: bool,
+}
+
+fn enqueue_added_plan(
+    mut world: bevy_ecs::world::DeferredWorld<'_>,
+    context: bevy_ecs::lifecycle::HookContext,
+) {
+    if let Some(mut queue) = world.get_resource_mut::<PlanWorkQueue>() {
+        queue.enqueue(context.entity);
+    }
 }
 
 impl Clone for Plan {
@@ -268,7 +328,7 @@ impl Plan {
             state: PlanState::Inactive,
             current: PhaseState::default(),
             progress: PhaseProgress::default(),
-            definition: PlanDefinition::default(),
+            definition: Arc::new(PlanDefinition::default()),
             current_states: SmallVec::new(),
             run_id: None,
             outcome_reported: false,
@@ -353,7 +413,44 @@ impl Plan {
         let entry = *self.behavior(index)?;
         let start = entry.offset as usize;
         let end = start.checked_add(entry.len as usize)?;
-        Arc::make_mut(&mut self.definition.data).get_mut(start..end)
+        Arc::make_mut(&mut Arc::make_mut(&mut self.definition).data).get_mut(start..end)
+    }
+
+    /// Bind a behavior value to a cloned plan while retaining shared topology.
+    ///
+    /// The encoded size must match the template slot. On error, the plan's
+    /// existing payload is left unchanged.
+    pub fn bind_behavior<T: crate::Behavior>(
+        &mut self,
+        index: usize,
+        behavior: &T,
+    ) -> Result<(), BehaviorError> {
+        let entry = *self
+            .behavior(index)
+            .ok_or(BehaviorError::InvalidBehaviorIndex {
+                index,
+                len: self.definition.behaviors.len(),
+            })?;
+        if entry.type_id != core::any::TypeId::of::<T>() {
+            return Err(BehaviorError::BehaviorTypeMismatch {
+                index,
+                type_name: core::any::type_name::<T>(),
+            });
+        }
+        let len = behavior.encode_len();
+        if len != entry.len as usize {
+            return Err(BehaviorError::BehaviorPayloadSizeMismatch {
+                index,
+                expected: entry.len as usize,
+                actual: len,
+            });
+        }
+        let mut encoded = vec![0; len];
+        behavior.encode(&mut encoded)?;
+        self.behavior_bytes_mut(index)
+            .expect("validated behavior entry")
+            .copy_from_slice(&encoded);
+        Ok(())
     }
 
     /// Reset a terminal or inactive plan so it can be queued again.
@@ -387,6 +484,29 @@ impl Plan {
         self.definition.phases.len()
     }
 
+    /// Capture a slot identity to reject delayed results from old runs or phases.
+    pub fn transition_token<T: crate::Behavior>(&self) -> Option<BehaviorTransitionToken> {
+        if self.current.status.is_terminal() || self.current.status.is_inactive() {
+            return None;
+        }
+        let type_id = core::any::TypeId::of::<T>();
+        let slot = match self
+            .definition
+            .wide_slots
+            .as_deref()
+            .and_then(|slots| slots.0.get(self.current.index as usize))
+        {
+            Some(Some(slots)) => usize::from(*slots.get(&type_id)?),
+            _ => self.current_phase_behavior_slot(type_id)?,
+        };
+        Some(BehaviorTransitionToken {
+            run_id: self.run_id?,
+            phase_index: self.current.index,
+            slot: u16::try_from(slot).ok()?,
+            type_id,
+        })
+    }
+
     pub(crate) fn apply_transition(
         &mut self,
         transition: BehaviorTransition,
@@ -395,15 +515,43 @@ impl Plan {
             return Ok(false);
         }
 
-        let Some((slot, previous)) = self
-            .current_phase_behavior_slot(transition.type_id)
-            .and_then(|slot| {
-                self.current_states
-                    .get(slot)
-                    .copied()
-                    .map(|previous| (slot, previous))
-            })
-        else {
+        let Some(slot) = self.current_phase_behavior_slot(transition.type_id) else {
+            return Ok(false);
+        };
+        self.apply_transition_at_slot(transition, slot)
+    }
+
+    pub(crate) fn apply_token_transition(
+        &mut self,
+        transition: BehaviorTransition,
+        token: BehaviorTransitionToken,
+    ) -> Result<bool, BehaviorError> {
+        if self.run_id != Some(token.run_id)
+            || self.current.index != token.phase_index
+            || self.current.status.is_terminal()
+            || self.current.status.is_inactive()
+            || transition.type_id != token.type_id
+        {
+            return Ok(false);
+        }
+        let slot = usize::from(token.slot);
+        let Some(phase) = self.current_phase() else {
+            return Ok(false);
+        };
+        if slot >= phase.len()
+            || self.definition.behaviors[phase.start as usize + slot].type_id != token.type_id
+        {
+            return Ok(false);
+        }
+        self.apply_transition_at_slot(transition, slot)
+    }
+
+    fn apply_transition_at_slot(
+        &mut self,
+        transition: BehaviorTransition,
+        slot: usize,
+    ) -> Result<bool, BehaviorError> {
+        let Some(previous) = self.current_states.get(slot).copied() else {
             return Ok(false);
         };
 
@@ -465,7 +613,7 @@ impl Plan {
                 self.current.status = self.phase_outcome_status().unwrap_or(PhaseStatus::Running);
             }
 
-            return Ok(true);
+            return Ok(self.progress.running == 0);
         }
 
         Err(BehaviorError::InvalidBehaviorTransition {
@@ -527,6 +675,8 @@ impl Plan {
         entity: Entity,
         commands: &mut Commands<'_, '_>,
         tick: u32,
+        lifecycle: &LifecycleRegistry,
+        batches: &mut LifecycleBatches,
     ) -> Result<(), BehaviorError> {
         loop {
             if self.state.is_terminal() {
@@ -535,7 +685,7 @@ impl Plan {
 
             if self.current.status.is_terminal() {
                 let outcome = self.current.status;
-                self.queue_phase_exit(entity, commands)?;
+                self.queue_phase_exit(entity, commands, lifecycle, batches)?;
                 self.current_states.clear();
 
                 match outcome {
@@ -579,7 +729,7 @@ impl Plan {
                     return Ok(());
                 }
 
-                self.queue_phase_enter(entity, commands, tick)?;
+                self.queue_phase_enter(entity, commands, tick, lifecycle, batches)?;
                 self.state = PlanState::Running;
                 self.current.status = PhaseStatus::Running;
 
@@ -607,6 +757,8 @@ impl Plan {
         entity: Entity,
         commands: &mut Commands<'_, '_>,
         tick: u32,
+        lifecycle: &LifecycleRegistry,
+        batches: &mut LifecycleBatches,
     ) -> Result<(), BehaviorError> {
         let phase_index = self.current.index as usize;
         let phase = self
@@ -624,10 +776,80 @@ impl Plan {
             .extend(core::iter::repeat_n(BehaviorState::Start, phase.len()));
 
         if !phase.is_empty() {
+            if phase.len() == 3
+                && lifecycle.has_triples()
+                && self.is_typed_phase(phase_index, lifecycle)
+            {
+                let index = phase.start as usize;
+                if let Some(run_id) = self.run_id {
+                    batches.push_triple(
+                        self.definition.behaviors[index].type_id,
+                        self.definition.behaviors[index + 1].type_id,
+                        self.definition.behaviors[index + 2].type_id,
+                        PairRequest {
+                            entity,
+                            run_id,
+                            phase: phase_index,
+                            definition: self.definition.clone(),
+                        },
+                        false,
+                    );
+                    return Ok(());
+                }
+            }
+            if phase.len() == 2
+                && lifecycle.has_pairs()
+                && self.is_typed_phase(phase_index, lifecycle)
+            {
+                let index = phase.start as usize;
+                if let Some(run_id) = self.run_id {
+                    batches.push_pair(
+                        self.definition.behaviors[index].type_id,
+                        self.definition.behaviors[index + 1].type_id,
+                        PairRequest {
+                            entity,
+                            run_id,
+                            phase: phase_index,
+                            definition: self.definition.clone(),
+                        },
+                        false,
+                    );
+                    return Ok(());
+                }
+            }
+            if phase.len() == 1 {
+                let index = phase.start as usize;
+                if let (Some(entry), Some(runtime), Some(run_id)) = (
+                    self.definition.behaviors.get(index),
+                    self.definition.runtime_at(index),
+                    self.run_id,
+                ) {
+                    let start = entry.offset as usize;
+                    if let Some(end) = start.checked_add(entry.len as usize) {
+                        if runtime.state_based && end <= self.definition.data.len() {
+                            if let Some(index) = lifecycle.index(entry.type_id) {
+                                batches.push(
+                                    index,
+                                    EnterRequest {
+                                        entity,
+                                        run_id,
+                                        phase: phase_index,
+                                        data: self.definition.data.clone(),
+                                        start,
+                                        end,
+                                    },
+                                );
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
             commands.queue(ApplyPhaseEnter {
                 entity,
                 definition: self.definition.clone(),
                 phase_index,
+                run_id: self.run_id,
             });
         }
 
@@ -638,6 +860,8 @@ impl Plan {
         &self,
         entity: Entity,
         commands: &mut Commands<'_, '_>,
+        lifecycle: &LifecycleRegistry,
+        batches: &mut LifecycleBatches,
     ) -> Result<(), BehaviorError> {
         let phase_index = self.current.index as usize;
         if self.phase(phase_index).is_none() {
@@ -648,14 +872,130 @@ impl Plan {
         }
 
         if !self.current_states.is_empty() {
+            if !lifecycle.has_single() && !lifecycle.has_pairs() && !lifecycle.has_triples() {
+                commands.queue(ApplyPhaseExit {
+                    entity,
+                    definition: self.definition.clone(),
+                    phase_index,
+                    run_id: self.run_id,
+                });
+                return Ok(());
+            }
+            let phase = self.phase(phase_index).expect("phase checked above");
+            let has_typed_exit = (phase.len() == 1 && lifecycle.has_single())
+                || (phase.len() == 2 && lifecycle.has_pairs())
+                || (phase.len() == 3 && lifecycle.has_triples());
+            let next_is_typed = has_typed_exit
+                && (self.current.status != PhaseStatus::Success
+                    || phase_index + 1 >= self.definition.phases.len()
+                    || self.is_typed_phase(phase_index + 1, lifecycle));
+            if phase.len() == 3 && next_is_typed && self.is_typed_phase(phase_index, lifecycle) {
+                let index = phase.start as usize;
+                if let Some(run_id) = self.run_id {
+                    batches.push_triple(
+                        self.definition.behaviors[index].type_id,
+                        self.definition.behaviors[index + 1].type_id,
+                        self.definition.behaviors[index + 2].type_id,
+                        PairRequest {
+                            entity,
+                            run_id,
+                            phase: phase_index,
+                            definition: self.definition.clone(),
+                        },
+                        true,
+                    );
+                    return Ok(());
+                }
+            }
+            if phase.len() == 2 && next_is_typed && self.is_typed_phase(phase_index, lifecycle) {
+                let index = phase.start as usize;
+                if let Some(run_id) = self.run_id {
+                    batches.push_pair(
+                        self.definition.behaviors[index].type_id,
+                        self.definition.behaviors[index + 1].type_id,
+                        PairRequest {
+                            entity,
+                            run_id,
+                            phase: phase_index,
+                            definition: self.definition.clone(),
+                        },
+                        true,
+                    );
+                    return Ok(());
+                }
+            }
+            if phase.len() == 1 && next_is_typed {
+                let index = phase.start as usize;
+                if let (Some(entry), Some(runtime), Some(run_id)) = (
+                    self.definition.behaviors.get(index),
+                    self.definition.runtime_at(index),
+                    self.run_id,
+                ) {
+                    if let Some(index) = lifecycle
+                        .index(entry.type_id)
+                        .filter(|_| runtime.state_based)
+                    {
+                        batches.push_exit(index, ExitRequest { entity, run_id });
+                        return Ok(());
+                    }
+                }
+            }
             commands.queue(ApplyPhaseExit {
                 entity,
                 definition: self.definition.clone(),
                 phase_index,
+                run_id: self.run_id,
             });
         }
 
         Ok(())
+    }
+
+    fn is_typed_phase(&self, index: usize, lifecycle: &LifecycleRegistry) -> bool {
+        let Some(phase) = self.definition.phases.get(index) else {
+            return false;
+        };
+        let start = phase.start as usize;
+        match phase.len() {
+            1 => self
+                .definition
+                .behaviors
+                .get(start)
+                .zip(self.definition.runtime_at(start))
+                .is_some_and(|(entry, runtime)| {
+                    runtime.state_based && lifecycle.contains(entry.type_id)
+                }),
+            2 => self
+                .definition
+                .behaviors
+                .get(start..start + 2)
+                .is_some_and(|entries| {
+                    self.definition
+                        .runtime_at(start)
+                        .is_some_and(|op| op.state_based)
+                        && self
+                            .definition
+                            .runtime_at(start + 1)
+                            .is_some_and(|op| op.state_based)
+                        && lifecycle.contains_pair(entries[0].type_id, entries[1].type_id)
+                }),
+            3 => self
+                .definition
+                .behaviors
+                .get(start..start + 3)
+                .is_some_and(|entries| {
+                    (start..start + 3).all(|index| {
+                        self.definition
+                            .runtime_at(index)
+                            .is_some_and(|op| op.state_based)
+                    }) && lifecycle.contains_triple(
+                        entries[0].type_id,
+                        entries[1].type_id,
+                        entries[2].type_id,
+                    )
+                }),
+            _ => false,
+        }
     }
 
     fn current_phase_behavior_slot(&self, type_id: core::any::TypeId) -> Option<usize> {
@@ -690,10 +1030,9 @@ impl Plan {
         };
         let start = phase.start as usize;
         let end = phase.end as usize;
-        self.definition
-            .runtime
-            .get(start..end)
-            .map_or_else(SmallVec::new, SmallVec::from_slice)
+        (start..end)
+            .filter_map(|index| self.definition.runtime_at(index))
+            .collect()
     }
 
     #[inline]

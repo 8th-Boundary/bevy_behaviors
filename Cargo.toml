@@ -14,7 +14,8 @@ keywords = ["bevy", "ecs", "behavior", "scripting", "gamedev"]
 categories = ["game-development"]
 
 [features]
-default = ["derive", "semantics", "stable_id"]
+default = ["derive", "semantics", "stable_id", "multi_threaded"]
+multi_threaded = ["bevy_ecs/multi_threaded", "bevy_tasks/multi_threaded"]
 derive = ["dep:bevy_behaviors_derive"]
 semantics = [
     "dep:bevy_semantics",
@@ -23,18 +24,21 @@ semantics = [
 stable_id = ["dep:bevy_stable_id"]
 
 [dependencies]
-bevy_app = "0.19.0"
-bevy_ecs = "0.19.0"
-bevy_color = "0.19.0"
-bevy_math = "0.19.0"
+bevy_app = "0.20"
+bevy_ecs = "0.20"
+bevy_color = "0.20"
+bevy_math = "0.20"
+bevy_utils = "0.20"
+bevy_tasks = "0.20"
 smallvec = { version = "1", features = ["const_new"] }
 thiserror = "2"
 bevy_behaviors_derive = { version = "0.3.0", path = "bevy_behaviors_derive", optional = true }
-bevy_semantics = { version = "0.3.0", git = "https://github.com/8th-Boundary/bevy_semantics.git", rev = "c51410d428fdb6352335f19c916c5c5b391bcb5f", optional = true }
-bevy_stable_id = { version = "0.1.0", git = "https://github.com/8th-Boundary/bevy_stable_id.git", rev = "e7ccb5fb01c67e371e7895c68fa8b06e609bfd6e", default-features = false, optional = true }
+bevy_semantics = { path = "../bevy_semantics", version = "0.4.0", optional = true }
+bevy_stable_id = { version = "0.1.0", path = "../bevy_stable_id", default-features = false, optional = true }
 
 [dev-dependencies]
-bevy = { version = "0.19.0", features = ["serialize", "bevy_dev_tools", "free_camera"] }
+bevy = { version = "0.20", features = ["serialize", "bevy_dev_tools", "free_camera"] }
+bevy_dev_tools = { version = "0.20", features = ["render"] }
 criterion = { version = "0.5", default-features = true }
 bytemuck = "1"
 
@@ -58,7 +62,36 @@ name = "stress"
 path = "examples/stress.rs"
 required-features = ["derive", "semantics"]
 
+[[example]]
+name = "agent_view"
+path = "examples/agent_view.rs"
+required-features = ["derive", "semantics"]
+
 [[bench]]
 name = "stress"
+harness = false
+required-features = ["derive", "semantics"]
+
+[[bench]]
+name = "idle"
+harness = false
+required-features = ["derive", "semantics"]
+
+[[bench]]
+name = "burst"
+harness = false
+required-features = ["derive", "semantics"]
+
+[[bench]]
+name = "continuous"
+harness = false
+required-features = ["derive", "semantics"]
+
+[[bench]]
+name = "decisions"
+harness = false
+
+[[bench]]
+name = "triple"
 harness = false
 required-features = ["derive", "semantics"]

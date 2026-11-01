@@ -6,28 +6,39 @@
 
 extern crate self as bevy_behaviors;
 
+mod active;
 mod behavior;
 mod codec;
 mod control;
+mod decisions;
 mod error;
+mod lifecycle;
 mod plan;
 mod plugin;
 #[cfg(feature = "semantics")]
 mod semantics;
 mod state;
+mod transitions;
 
 pub mod prelude;
 
+pub use active::{ActiveBehaviorAppExt, ActiveBehaviors};
 pub use behavior::Behavior;
-pub use codec::{align_up, padding_for, push_aligned_bytes, BehaviorFieldCodec};
+pub use codec::{
+    align_up, padding_for, push_aligned_bytes, BehaviorFieldCodec, PreparedPrimitiveVec,
+    PrimitiveBehaviorField, ReusableBehaviorField,
+};
 pub use control::{PlanCancellation, PlanOutcome};
+pub use decisions::{DecisionQueue, DecisionSchedulingPlugin};
 pub use error::BehaviorError;
+pub use lifecycle::BehaviorLifecycleAppExt;
+pub use plan::BehaviorTransitionToken;
 pub use plan::{
     BehaviorEntry, Phase, PhaseProgress, PhaseState, Plan, PlanBuilder, PlanCompletionQueue,
     PlanError, PlanErrorQueue, PlanFragment, PlanFragmentBuilder, PlanRunId, PlanState,
     PlanWorkQueue,
 };
-pub use plugin::{BehaviorsPlugin, BehaviorsSet};
+pub use plugin::{BehaviorParallelism, BehaviorSchedules, BehaviorsPlugin, BehaviorsSet};
 #[cfg(feature = "semantics")]
 pub use semantics::{
     policy_kind, BehaviorSemanticAppExt, BehaviorSemanticWorldExt, BEHAVIOR, BEHAVIOR_POLICY,
@@ -35,6 +46,10 @@ pub use semantics::{
 };
 pub use state::{
     BehaviorPolicy, BehaviorState, BehaviorTransition, BehaviorTransitionBatch, PhaseStatus,
+};
+pub use transitions::{
+    BehaviorTransitionAppExt, BehaviorTransitionWriter, ParallelBehaviorTransitionSink,
+    ParallelBehaviorTransitionWriter, UnifiedBehaviorTransitions,
 };
 
 #[cfg(feature = "derive")]

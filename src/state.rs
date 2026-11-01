@@ -388,6 +388,10 @@ impl Command for BehaviorTransitionBatch {
                 plan.apply_transition(transition)
             };
 
+            if result.is_ok() && transition.to.is_terminal() {
+                crate::active::remove_terminal(world, transition.type_id, entity);
+            }
+
             match result {
                 Ok(true) => dirty_entities.push(entity),
                 Ok(false) => {}

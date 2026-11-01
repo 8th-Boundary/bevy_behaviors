@@ -28,6 +28,7 @@ impl BehaviorFieldCodec for BehaviorState {
             3 => Ok(Self::Success),
             4 => Ok(Self::Cancelled),
             5 => Ok(Self::Error),
+            6 => Ok(Self::Failure),
             value => Err(BehaviorError::InvalidCodecValue {
                 type_name: "BehaviorState",
                 value: u64::from(value),
@@ -60,6 +61,7 @@ impl BehaviorFieldCodec for PhaseStatus {
             2 => Ok(Self::Success),
             3 => Ok(Self::Cancelled),
             4 => Ok(Self::Error),
+            5 => Ok(Self::Failure),
             value => Err(BehaviorError::InvalidCodecValue {
                 type_name: "PhaseStatus",
                 value: u64::from(value),
@@ -92,6 +94,7 @@ impl BehaviorFieldCodec for PlanState {
             2 => Ok(Self::Success),
             3 => Ok(Self::Cancelled),
             4 => Ok(Self::Error),
+            5 => Ok(Self::Failure),
             value => Err(BehaviorError::InvalidCodecValue {
                 type_name: "PlanState",
                 value: u64::from(value),

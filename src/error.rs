@@ -35,6 +35,22 @@ pub enum BehaviorError {
     #[error("invalid phase index {index}, plan has {len} phases")]
     InvalidPhaseIndex { index: usize, len: usize },
 
+    #[error("invalid behavior index {index}, plan has {len} behaviors")]
+    InvalidBehaviorIndex { index: usize, len: usize },
+
+    #[error("behavior at index {index} has a different type than {type_name}")]
+    BehaviorTypeMismatch {
+        index: usize,
+        type_name: &'static str,
+    },
+
+    #[error("behavior at index {index} requires {expected} encoded bytes, received {actual}")]
+    BehaviorPayloadSizeMismatch {
+        index: usize,
+        expected: usize,
+        actual: usize,
+    },
+
     #[error("plan data or phase layout exceeds the supported 32-bit limit: {len}")]
     PlanTooLarge { len: usize },
 

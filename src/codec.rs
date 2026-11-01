@@ -4,6 +4,7 @@ mod bevy_types;
 mod collections;
 mod lifecycle;
 mod primitives;
+mod reuse;
 #[cfg(feature = "stable_id")]
 mod stable_id;
 
@@ -75,6 +76,8 @@ pub trait BehaviorFieldCodec: Sized {
         Self::ALIGN
     }
 }
+
+pub use reuse::{PreparedPrimitiveVec, PrimitiveBehaviorField, ReusableBehaviorField};
 
 #[inline]
 pub(crate) fn checked_align_up(value: usize, align: usize) -> Option<usize> {

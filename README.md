@@ -17,15 +17,15 @@ remain in ordinary Bevy systems.
 This project is pre-release software. The runtime is tested and the public API
 is usable, but pre-`1.0` releases may make breaking API changes.
 
-The repository currently supports Git dependencies and is intentionally marked
-`publish = false`. The packed plan representation is runtime initialization
-data, not a stable save or network format.
+Released tags support Git dependencies. The development version uses a sibling
+semantics checkout and is marked `publish = false`. Packed plan data is runtime
+initialization data, not a stable save or network format.
 
 ## Bevy Compatibility
 
 | bevy_behaviors | Bevy |
 | --- | --- |
-| `0.3.x` | `0.19.x` |
+| `0.3.x` development | `0.20.x` |
 | `0.2.x` | `0.19.x` |
 | `0.1.x` | `0.19.x` |
 
@@ -62,11 +62,13 @@ The default feature set includes semantic integration. Release `v0.2.0` pins
 its `bevy_semantics 0.3.0` source revision, so consumers do not need the sibling
 workspace layout used by this repository's maintainers.
 
-To track unreleased development instead, opt into the moving branch explicitly:
+The current development version depends on the sibling `bevy_semantics` 0.4
+checkout. Use it from this workspace until a compatible semantics release is
+available:
 
 ```toml
 [dependencies]
-bevy_behaviors = { git = "https://github.com/8th-Boundary/bevy_behaviors", branch = "main" }
+bevy_behaviors = { path = "../bevy_behaviors" }
 ```
 
 The unreleased `0.3.0` line adds expected gameplay failure, composable plan
@@ -88,7 +90,6 @@ bevy_behaviors = {
 ```rust
 use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
-use std::any::TypeId;
 
 #[derive(Component, Clone, Debug, Behavior)]
 #[behavior_policy = "state_based"]
@@ -114,13 +115,13 @@ fn build_plan() -> Result<Plan, BehaviorError> {
 
 fn move_to_system(
     time: Res<Time>,
-    mut commands: Commands,
-    mut transitions: Local<BehaviorTransitionBatch>,
+    mut transitions: BehaviorTransitionWriter<MoveTo>,
     mut behaviors: Query<(Entity, &mut Transform, &mut MoveTo)>,
 ) {
-    transitions.clear();
-
     for (entity, mut transform, mut behavior) in &mut behaviors {
+        if !behavior.state.is_active() {
+            continue;
+        }
         let from = behavior.state;
 
         if behavior.state == BehaviorState::Start {
@@ -137,18 +138,9 @@ fn move_to_system(
             transform.translation += offset / distance * step;
         }
 
-        if behavior.state != from {
-            transitions.push(BehaviorTransition::new(
-                entity,
-                TypeId::of::<MoveTo>(),
-                from,
-                behavior.state,
-            ));
+        if behavior.state != from && behavior.state.is_terminal() {
+            transitions.push(entity, from, behavior.state);
         }
-    }
-
-    if !transitions.is_empty() {
-        commands.queue(std::mem::take(&mut *transitions));
     }
 }
 
@@ -163,6 +155,7 @@ fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
         .add_plugins(BehaviorsPlugin)
+        .register_behavior_transitions::<MoveTo>()
         .add_systems(Startup, setup)
         .add_systems(Update, move_to_system)
         .run();
@@ -172,6 +165,61 @@ fn main() {
 Behavior systems must report terminal state changes. Active-to-active changes
 such as `Start -> Running` may be reported, but can be skipped; terminal
 transitions from any active state are accepted.
+
+The typed writer keeps its queue allocation and lets systems for different
+behavior types run concurrently when their other accesses allow it. For delayed
+work, capture `plan.transition_token::<MoveTo>()` and report the result with
+`writer.push_token(entity, token, from, to)`; old run or phase results are ignored.
+The original `BehaviorTransitionBatch` command remains available.
+
+For frequently activated state-based behaviors, also call
+`register_behavior_lifecycle::<MoveTo>()`. Single-behavior phases are then
+batched by type and reset resident components in ordinary systems. For common
+two-behavior phases, `register_behavior_pair::<MoveTo, TurnTo>()` also batches
+ordered entry and exit when both components are resident and semantics are
+registered. Register a three-behavior combination with
+`register_behavior_triple::<MoveTo, TurnTo, Watch>()`. Wider phases and
+structural changes use the ordered fallback.
+
+For a large query of one behavior type, use `ParallelBehaviorTransitionWriter<T>`
+with `query.par_iter_mut().for_each_init(|| writer.local(), |writer, item| { ... })`.
+Each entity's transitions must be submitted in order by one worker. Multiple
+systems using this writer can run concurrently when their other accesses allow it.
+Parallel plan driving, lifecycle, and reduction batches are separately opt-in through
+`BehaviorParallelism`: benchmark them first, as grouping can cost more than it saves.
+Parallel driving may reorder deferred commands between different entities.
+`UnifiedBehaviorTransitions(true)` optionally collects transitions across types
+and groups reduction by entity. It can cost more than the default reducers;
+benchmark with your workload before enabling it.
+
+For expensive decisions, add `DecisionSchedulingPlugin` and use
+`DecisionQueue::schedule_staggered` to spread initial wakeups over multiple
+updates. Reschedule after a decision with `schedule_after`, and call `wake` or
+`wake_urgent` when a relevant event occurs. Consume urgent wakeups first and
+limit normal work to a per-update budget. The queue does not pause running
+actions or detect game-specific changes automatically. See
+[`examples/staggered.rs`](examples/staggered.rs).
+
+For a 500,000-agent visual and headless comparison, see
+[`examples/agent_view.rs`](examples/agent_view.rs) and its
+[measurement guide](docs/agent-view.md).
+
+For mostly inactive resident components, call `track_active_behaviors::<MoveTo>()`
+and iterate `Res<ActiveBehaviors<MoveTo>>` entity IDs with `Query::get_mut`.
+Tracking is opt-in and covers activations after registration; handle missing
+entities because despawns and external removals are cleaned up in PostUpdate.
+Report terminal transitions to maintain the set. If external code changes a
+state without reporting it, call `ActiveBehaviors::reconcile` explicitly.
+Dense queries are usually preferable when most instances are active.
+
+Clone a plan and call `plan.bind_behavior(index, &value)` to customize a slot
+without copying its shared phase metadata. The encoded value must have the same
+size as the template slot. On derived behaviors, `#[behavior_reuse]` on a
+`String` or a vector of primitive values reuses its allocation on activation;
+all fields are validated before the resident component changes.
+For many unique plans with repeated behavior types,
+`PlanBuilder::new().with_compact_runtime()` deduplicates type operations at the
+cost of an extra lookup during phase changes.
 
 With the default `semantics` feature, the `Behavior` derive implements both
 `SemanticType` and `SemanticComponent`. `MoveTo::KIND` is a stable compile-time identity, while
@@ -322,31 +370,11 @@ all selected behaviors to the same randomized 1.5–3.0 second duration. Its HUD
 reports total cubes, active plans, animating cubes, and active behavior entries
 separately; “cubes” is population, not an activity count.
 
-### Latest Criterion Results
-
-Default configuration: 1,024 entities, eight phases, one to four behaviors per
-phase, and 32 updates per steady-state sample.
-
-| Benchmark | Time |
-| --- | --- |
-| App construction | `682.80 us - 694.02 us` |
-| Scene preparation | `1.8888 ms - 1.9047 ms` |
-| Batch spawn | `146.84 us - 150.03 us` |
-| 32 steady-state updates | `2.6159 ms - 2.8687 ms` |
-| First activation, automatic semantics | `1.2374 ms - 1.2499 ms` |
-| First activation, semantics prewarmed | `1.2209 ms - 1.2363 ms` |
-| First activation, components preloaded | `807.60 us - 822.06 us` |
-
-The same Criterion target also benchmarks population-wide cancellation for
-both `PlanCancellation::new` and stale-safe `PlanCancellation::for_run`. Setup
-activates plans and submits requests outside the measured iteration; the
-measured update performs cancellation, component exit, terminal advancement,
-and outcome publication, then asserts that every plan is cancelled.
-
-Schema installation adds roughly 40 microseconds to app construction in this
-fixture. Automatic kind, component, and ontology validation adds roughly 0.07
-milliseconds across the first activation of 1,024 entities; steady-state
-updates remain within the previous measurement range.
+The [performance report](docs/performance-results.md) includes workloads,
+results, and commands for the Bevy 0.20 optimization comparison. The stress
+benchmark reports 32 updates per steady-state sample; its first-update timing
+includes gameplay systems. Setup, validation, and world teardown are outside
+those timed sections.
 
 ## Development
 

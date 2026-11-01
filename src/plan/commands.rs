@@ -3,13 +3,14 @@ use bevy_ecs::message::Messages;
 use bevy_ecs::system::Command;
 use bevy_ecs::world::World;
 use smallvec::SmallVec;
+use std::sync::Arc;
 
 use crate::behavior::BehaviorRuntimeInfo;
 use crate::control::PlanOutcome;
 use crate::error::BehaviorError;
 use crate::state::BehaviorState;
 
-use super::{Plan, PlanCompletionQueue, PlanDefinition, PlanErrorQueue};
+use super::{Plan, PlanCompletionQueue, PlanDefinition, PlanErrorQueue, PlanRunId};
 
 pub(crate) fn report_plan_error(world: &mut World, entity: Entity, error: BehaviorError) {
     let active_runtime = world
@@ -23,10 +24,36 @@ pub(crate) fn report_plan_error(world: &mut World, entity: Entity, error: Behavi
     record_plan_error(world, entity, error);
 }
 
+pub(crate) fn report_marked_plan_error(world: &mut World, entity: Entity, error: BehaviorError) {
+    let active_runtime = world
+        .get::<Plan>(entity)
+        .map(Plan::current_phase_runtime)
+        .unwrap_or_default();
+    for runtime in active_runtime.into_iter().rev() {
+        (runtime.exit)(world, entity);
+    }
+    record_plan_error_inner(world, entity, error, true);
+}
+
 fn record_plan_error(world: &mut World, entity: Entity, error: BehaviorError) {
+    record_plan_error_inner(world, entity, error, false);
+}
+
+pub(crate) fn report_activation_error(world: &mut World, entity: Entity, error: BehaviorError) {
+    record_plan_error(world, entity, error);
+}
+
+fn record_plan_error_inner(
+    world: &mut World,
+    entity: Entity,
+    error: BehaviorError,
+    already_marked: bool,
+) {
     let outcome = if let Ok(mut entity_mut) = world.get_entity_mut(entity) {
         if let Some(mut plan) = entity_mut.get_mut::<Plan>() {
-            plan.mark_failed();
+            if !already_marked {
+                plan.mark_failed();
+            }
             plan.take_unreported_outcome()
         } else {
             None
@@ -48,24 +75,29 @@ fn record_plan_error(world: &mut World, entity: Entity, error: BehaviorError) {
     }
 }
 
-pub(super) struct ApplyPhaseEnter {
-    pub(super) entity: Entity,
-    pub(super) definition: PlanDefinition,
-    pub(super) phase_index: usize,
+pub(crate) struct ApplyPhaseEnter {
+    pub(crate) entity: Entity,
+    pub(crate) definition: Arc<PlanDefinition>,
+    pub(crate) phase_index: usize,
+    pub(crate) run_id: Option<PlanRunId>,
 }
 
 impl Command for ApplyPhaseEnter {
     type Out = ();
 
     fn apply(self, world: &mut World) {
-        apply_phase_enter(world, self.entity, self.definition, self.phase_index);
+        if world.get::<Plan>(self.entity).is_some_and(|plan| {
+            plan.run_id() == self.run_id && plan.current().index as usize == self.phase_index
+        }) {
+            apply_phase_enter(world, self.entity, self.definition, self.phase_index);
+        }
     }
 }
 
 fn apply_phase_enter(
     world: &mut World,
     entity: Entity,
-    definition: PlanDefinition,
+    definition: Arc<PlanDefinition>,
     phase_index: usize,
 ) {
     if world.get_entity(entity).is_err() {
@@ -101,7 +133,7 @@ fn apply_phase_enter(
             );
             return;
         };
-        let Some(runtime) = definition.runtime.get(index) else {
+        let Some(runtime) = definition.runtime_at(index) else {
             fail_phase_enter(
                 world,
                 entity,
@@ -143,7 +175,7 @@ fn apply_phase_enter(
             fail_phase_enter(world, entity, error, entered);
             return;
         }
-        entered.push(*runtime);
+        entered.push(runtime);
     }
 }
 
@@ -161,15 +193,19 @@ fn fail_phase_enter(
 
 pub(super) struct ApplyPhaseExit {
     pub(super) entity: Entity,
-    pub(super) definition: PlanDefinition,
+    pub(super) definition: Arc<PlanDefinition>,
     pub(super) phase_index: usize,
+    pub(super) run_id: Option<PlanRunId>,
 }
 
 impl Command for ApplyPhaseExit {
     type Out = ();
 
     fn apply(self, world: &mut World) {
-        if world.get_entity_mut(self.entity).is_err() {
+        if !world
+            .get::<Plan>(self.entity)
+            .is_some_and(|plan| plan.run_id() == self.run_id)
+        {
             return;
         }
 
@@ -184,7 +220,7 @@ impl Command for ApplyPhaseExit {
             if self.definition.behaviors.get(index).is_none() {
                 return;
             }
-            let Some(runtime) = self.definition.runtime.get(index) else {
+            let Some(runtime) = self.definition.runtime_at(index) else {
                 return;
             };
             (runtime.exit)(world, self.entity);

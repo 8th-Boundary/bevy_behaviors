@@ -24,6 +24,18 @@ pub trait Behavior: Component<Mutability = Mutable> + Send + Sync + 'static {
     where
         Self: Sized;
 
+    /// Reset an existing component from its baked payload.
+    ///
+    /// Implementations may reuse owned allocations. On error they must leave
+    /// the existing component unchanged. The default decodes and replaces it.
+    fn decode_into(&mut self, bytes: &[u8]) -> Result<(), BehaviorError>
+    where
+        Self: Sized,
+    {
+        *self = Self::decode(bytes)?;
+        Ok(())
+    }
+
     /// Return the component's authoritative lifecycle state.
     fn state(&self) -> BehaviorState;
 
@@ -47,6 +59,7 @@ impl<T> RuntimeBehavior for T where T: Behavior {}
 pub(crate) struct BehaviorRuntimeInfo {
     pub enter: fn(&mut World, Entity, &[u8], BehaviorState) -> Result<(), BehaviorError>,
     pub exit: fn(&mut World, Entity),
+    pub state_based: bool,
 }
 
 impl BehaviorRuntimeInfo {
@@ -58,12 +71,13 @@ impl BehaviorRuntimeInfo {
         Self {
             enter: enter_behavior::<T>,
             exit: exit_behavior::<T>,
+            state_based: T::POLICY == BehaviorPolicy::StateBased,
         }
     }
 }
 
 #[inline]
-fn enter_behavior<T>(
+pub(crate) fn enter_behavior<T>(
     world: &mut World,
     entity: Entity,
     bytes: &[u8],
@@ -84,15 +98,43 @@ where
         },
     )?;
 
-    let mut value = T::decode(bytes)?;
-    value.set_state(state);
-    let Ok(mut entity) = world.get_entity_mut(entity) else {
+    let entity_id = entity;
+    let Ok(mut entity) = world.get_entity_mut(entity_id) else {
         return Ok(());
     };
     if let Some(mut existing) = entity.get_mut::<T>() {
-        *existing = value;
+        existing.decode_into(bytes)?;
+        existing.set_state(state);
     } else {
+        let mut value = T::decode(bytes)?;
+        value.set_state(state);
         entity.insert(value);
+    }
+    if let Some(mut active) = world.get_resource_mut::<crate::ActiveBehaviors<T>>() {
+        active.insert(entity_id);
+    }
+    Ok(())
+}
+
+/// Commit a value decoded after the lifecycle wave validated this type.
+pub(crate) fn enter_prepared<T: RuntimeBehavior>(
+    world: &mut World,
+    entity_id: Entity,
+    bytes: &[u8],
+    mut value: T,
+) -> Result<(), BehaviorError> {
+    let Ok(mut entity) = world.get_entity_mut(entity_id) else {
+        return Ok(());
+    };
+    if let Some(mut existing) = entity.get_mut::<T>() {
+        existing.decode_into(bytes)?;
+        existing.set_state(BehaviorState::Start);
+    } else {
+        value.set_state(BehaviorState::Start);
+        entity.insert(value);
+    }
+    if let Some(mut active) = world.get_resource_mut::<crate::ActiveBehaviors<T>>() {
+        active.insert(entity_id);
     }
     Ok(())
 }
@@ -102,6 +144,9 @@ fn exit_behavior<T>(world: &mut World, entity: Entity)
 where
     T: RuntimeBehavior,
 {
+    if let Some(mut active) = world.get_resource_mut::<crate::ActiveBehaviors<T>>() {
+        active.remove(entity);
+    }
     let Ok(mut entity) = world.get_entity_mut(entity) else {
         return;
     };

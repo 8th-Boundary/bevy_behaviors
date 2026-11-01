@@ -19,8 +19,9 @@ Phase 1 does not start until every behavior in phase 0 reports a terminal
 state.
 
 "Concurrent" here means that every behavior in the phase is active during the
-same part of the frame. The crate does not create tasks or locks; Bevy's normal
-system scheduling determines whether behavior systems execute in parallel.
+same part of the frame. Bevy's scheduler controls system concurrency. Optional
+parallel transition producers and plan/lifecycle/reduction batches can also divide
+large workloads across Bevy's compute pool.
 
 ## Important Files
 
@@ -60,6 +61,10 @@ Every non-state field must implement `BehaviorFieldCodec`. The derive macro
 encodes non-state fields into the plan's baked payload; the `#[behavior_state]`
 field is initialized as `Inactive` on decode and set by the runtime on phase
 entry.
+
+Add `#[behavior_reuse]` to a `String` or vector of built-in primitives to
+reuse resident capacity after transactional validation. Other fields retain the
+normal codec path.
 
 The derive macro is enabled by the default `derive` feature. A manual
 `Behavior` implementation can provide a custom binary representation. The

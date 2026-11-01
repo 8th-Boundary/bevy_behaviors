@@ -2,10 +2,11 @@
 
 use std::any::TypeId;
 
-use bevy_app::{App, Update};
+use bevy_app::{App, PostUpdate, Update};
 use bevy_behaviors::prelude::*;
 use bevy_ecs::message::Messages;
 use bevy_ecs::prelude::*;
+use bevy_ecs::schedule::ScheduleLabel;
 use bevy_ecs::system::Command;
 
 #[cfg(feature = "semantics")]
@@ -13,7 +14,7 @@ use bevy_behaviors::__bevy_semantics::{SemanticComponents, SemanticType as _, Se
 
 #[derive(Component, Clone, Debug, PartialEq, Behavior)]
 #[behavior_policy = "state_based"]
-#[semantic(kind = "StatefulBehavior")]
+#[cfg_attr(feature = "semantics", semantic(kind = "StatefulBehavior"))]
 struct StatefulBehavior {
     value: u32,
     label: String,
@@ -35,7 +36,7 @@ impl StatefulBehavior {
 
 #[derive(Component, Clone, Debug, PartialEq, Behavior)]
 #[behavior_policy = "composition_based"]
-#[semantic(kind = "EphemeralBehavior")]
+#[cfg_attr(feature = "semantics", semantic(kind = "EphemeralBehavior"))]
 struct EphemeralBehavior {
     value: u64,
     #[behavior_state]
@@ -55,6 +56,84 @@ impl EphemeralBehavior {
 struct BrokenBehavior {
     state: BehaviorState,
 }
+
+#[derive(Component)]
+struct ReusableBehavior {
+    data: Vec<u8>,
+    state: BehaviorState,
+}
+
+#[derive(Component, Clone, Debug, PartialEq, Behavior)]
+#[cfg_attr(feature = "semantics", semantic(kind = "DerivedReusableBehavior"))]
+struct DerivedReusableBehavior {
+    #[behavior_reuse]
+    path: Vec<f32>,
+    #[behavior_reuse]
+    label: String,
+    flag: bool,
+    #[behavior_state]
+    state: BehaviorState,
+}
+
+macro_rules! wide_behavior {
+    ($name:ident, $kind:literal) => {
+        #[derive(Component, Behavior)]
+        #[cfg_attr(feature = "semantics", semantic(kind = $kind))]
+        struct $name {
+            #[behavior_state]
+            state: BehaviorState,
+        }
+    };
+}
+wide_behavior!(Wide0, "Wide0");
+wide_behavior!(Wide1, "Wide1");
+wide_behavior!(Wide2, "Wide2");
+wide_behavior!(Wide3, "Wide3");
+wide_behavior!(Wide4, "Wide4");
+wide_behavior!(Wide5, "Wide5");
+wide_behavior!(Wide6, "Wide6");
+wide_behavior!(Wide7, "Wide7");
+wide_behavior!(Wide8, "Wide8");
+
+impl Behavior for ReusableBehavior {
+    const POLICY: BehaviorPolicy = BehaviorPolicy::StateBased;
+    const ALIGN: usize = 1;
+
+    fn encode_len(&self) -> usize {
+        self.data.len()
+    }
+    fn encode(&self, out: &mut [u8]) -> Result<(), BehaviorError> {
+        out.copy_from_slice(&self.data);
+        Ok(())
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, BehaviorError> {
+        Ok(Self {
+            data: bytes.to_vec(),
+            state: BehaviorState::Inactive,
+        })
+    }
+    fn decode_into(&mut self, bytes: &[u8]) -> Result<(), BehaviorError> {
+        self.data.clear();
+        self.data.extend_from_slice(bytes);
+        Ok(())
+    }
+    fn state(&self) -> BehaviorState {
+        self.state
+    }
+    fn set_state(&mut self, state: BehaviorState) {
+        self.state = state;
+    }
+}
+
+#[cfg(feature = "semantics")]
+impl bevy_behaviors::__bevy_semantics::SemanticType for ReusableBehavior {
+    const KIND: bevy_behaviors::__bevy_semantics::Kind =
+        bevy_behaviors::__bevy_semantics::kind!("ReusableBehavior");
+    const KIND_NAME: &'static str = "ReusableBehavior";
+}
+
+#[cfg(feature = "semantics")]
+impl bevy_behaviors::__bevy_semantics::SemanticComponent for ReusableBehavior {}
 
 impl Behavior for BrokenBehavior {
     const POLICY: BehaviorPolicy = BehaviorPolicy::StateBased;
@@ -199,6 +278,65 @@ fn single_behavior_plan<T: Behavior>(behavior: &T) -> Plan {
     builder.push_behavior(behavior).unwrap();
     builder.end_phase().unwrap();
     builder.build().unwrap()
+}
+
+#[derive(ScheduleLabel, Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct SimulationActivation;
+#[derive(ScheduleLabel, Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct SimulationCompletion;
+
+#[test]
+fn behavior_lifecycle_can_use_explicit_simulation_schedules() {
+    let mut app = App::new();
+    app.insert_resource(BehaviorSchedules::new(
+        SimulationActivation,
+        SimulationCompletion,
+    ))
+    .add_plugins(BehaviorsPlugin)
+    .register_behavior_lifecycle::<StatefulBehavior>()
+    .register_behavior_transitions::<StatefulBehavior>()
+    .track_active_behaviors::<StatefulBehavior>();
+    let entity = app
+        .world_mut()
+        .spawn((
+            single_behavior_plan(&StatefulBehavior::new(7)),
+            StatefulBehavior::new(0),
+        ))
+        .id();
+    app.update();
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().state,
+        BehaviorState::Inactive
+    );
+    app.world_mut().run_schedule(SimulationActivation);
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().state,
+        BehaviorState::Start
+    );
+    assert_eq!(
+        app.world()
+            .resource::<ActiveBehaviors<StatefulBehavior>>()
+            .len(),
+        1
+    );
+    Command::apply(
+        BehaviorTransitionBatch::from(BehaviorTransition::new(
+            entity,
+            TypeId::of::<StatefulBehavior>(),
+            BehaviorState::Start,
+            BehaviorState::Success,
+        )),
+        app.world_mut(),
+    );
+    app.world_mut().run_schedule(SimulationCompletion);
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().state(),
+        PlanState::Success
+    );
+    assert!(app
+        .world()
+        .resource::<ActiveBehaviors<StatefulBehavior>>()
+        .is_empty());
 }
 
 #[test]
@@ -1101,4 +1239,1272 @@ fn plan_fragments_compose_as_aligned_separate_phases() {
         EphemeralBehavior::decode(plan.behavior_bytes(1).unwrap()).unwrap(),
         EphemeralBehavior::new(29)
     );
+}
+
+#[derive(Resource, Default)]
+struct TypedRequests(
+    Vec<(
+        Entity,
+        Option<BehaviorTransitionToken>,
+        BehaviorState,
+        BehaviorState,
+    )>,
+);
+
+#[derive(Resource, Default)]
+struct ObservedBehaviorValue(Option<u32>);
+
+fn observe_after_advance(
+    behaviors: Query<&StatefulBehavior>,
+    mut observed: ResMut<ObservedBehaviorValue>,
+) {
+    observed.0 = behaviors.iter().next().map(|behavior| behavior.value);
+}
+
+fn submit_typed_requests(
+    mut requests: ResMut<TypedRequests>,
+    mut writer: BehaviorTransitionWriter<StatefulBehavior>,
+) {
+    for (entity, token, from, to) in requests.0.drain(..) {
+        if let Some(token) = token {
+            writer.push_token(entity, token, from, to);
+        } else {
+            writer.push(entity, from, to);
+        }
+    }
+}
+
+#[test]
+fn typed_transitions_ignore_results_from_a_previous_run() {
+    check_stale_typed_transition(false);
+    check_stale_typed_transition(true);
+}
+
+fn check_stale_typed_transition(unified: bool) {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_transitions::<StatefulBehavior>()
+        .init_resource::<TypedRequests>()
+        .add_systems(Update, submit_typed_requests);
+    app.world_mut()
+        .resource_mut::<UnifiedBehaviorTransitions>()
+        .0 = unified;
+    let entity = app
+        .world_mut()
+        .spawn(single_behavior_plan(&StatefulBehavior::new(1)))
+        .id();
+    app.update();
+    let old = app
+        .world()
+        .get::<Plan>(entity)
+        .unwrap()
+        .transition_token::<StatefulBehavior>()
+        .unwrap();
+    app.world_mut().resource_mut::<TypedRequests>().0.push((
+        entity,
+        Some(old),
+        BehaviorState::Start,
+        BehaviorState::Success,
+    ));
+    app.update();
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().state(),
+        PlanState::Success
+    );
+
+    app.world_mut()
+        .get_mut::<Plan>(entity)
+        .unwrap()
+        .reset_runtime()
+        .unwrap();
+    app.world_mut()
+        .resource_mut::<PlanWorkQueue>()
+        .enqueue(entity);
+    app.update();
+    let current = app
+        .world()
+        .get::<Plan>(entity)
+        .unwrap()
+        .transition_token::<StatefulBehavior>()
+        .unwrap();
+    app.world_mut().resource_mut::<TypedRequests>().0.push((
+        entity,
+        Some(old),
+        BehaviorState::Start,
+        BehaviorState::Success,
+    ));
+    app.update();
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().state(),
+        PlanState::Running
+    );
+    app.world_mut().resource_mut::<TypedRequests>().0.push((
+        entity,
+        Some(current),
+        BehaviorState::Start,
+        BehaviorState::Success,
+    ));
+    app.update();
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().state(),
+        PlanState::Success
+    );
+}
+
+#[test]
+fn typed_transition_errors_clean_up_before_cancellation() {
+    check_typed_transition_error(false);
+    check_typed_transition_error(true);
+}
+
+fn check_typed_transition_error(unified: bool) {
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(&StatefulBehavior::new(1)).unwrap();
+    builder.push_behavior(&EphemeralBehavior::new(2)).unwrap();
+    builder.end_phase().unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_transitions::<StatefulBehavior>()
+        .init_resource::<TypedRequests>()
+        .add_systems(Update, submit_typed_requests);
+    app.world_mut()
+        .resource_mut::<UnifiedBehaviorTransitions>()
+        .0 = unified;
+    let entity = app.world_mut().spawn(builder.build().unwrap()).id();
+    app.update();
+    let run = app.world().get::<Plan>(entity).unwrap().run_id().unwrap();
+    app.world_mut().resource_mut::<TypedRequests>().0.push((
+        entity,
+        None,
+        BehaviorState::Inactive,
+        BehaviorState::Success,
+    ));
+    app.world_mut()
+        .write_message(PlanCancellation::for_run(entity, run));
+    app.update();
+    let entity_ref = app.world().entity(entity);
+    assert_eq!(entity_ref.get::<Plan>().unwrap().state(), PlanState::Error);
+    assert_eq!(
+        entity_ref.get::<StatefulBehavior>().unwrap().state,
+        BehaviorState::Inactive
+    );
+    assert!(!entity_ref.contains::<EphemeralBehavior>());
+    assert_eq!(
+        app.world_mut()
+            .resource_mut::<PlanErrorQueue>()
+            .drain()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn plans_added_before_and_after_plugin_installation_are_admitted() {
+    let mut app = App::new();
+    let before = app
+        .world_mut()
+        .spawn(single_behavior_plan(&StatefulBehavior::new(1)))
+        .id();
+    app.add_plugins(BehaviorsPlugin);
+    app.update();
+    let after = app
+        .world_mut()
+        .spawn(single_behavior_plan(&StatefulBehavior::new(2)))
+        .id();
+    app.update();
+    assert_eq!(
+        app.world().get::<Plan>(before).unwrap().state(),
+        PlanState::Running
+    );
+    assert_eq!(
+        app.world().get::<Plan>(after).unwrap().state(),
+        PlanState::Running
+    );
+}
+
+#[test]
+fn cloned_plan_payload_mutation_remains_copy_on_write() {
+    let mut first = single_behavior_plan(&StatefulBehavior::new(1));
+    let second = first.clone();
+    let original = second.behavior_bytes(0).unwrap().to_vec();
+    first.behavior_bytes_mut(0).unwrap()[0] ^= 1;
+    assert_eq!(second.behavior_bytes(0).unwrap(), original);
+    assert_ne!(
+        first.behavior_bytes(0).unwrap(),
+        second.behavior_bytes(0).unwrap()
+    );
+}
+
+#[test]
+fn binding_a_cloned_plan_preserves_the_template_and_rejects_size_changes() {
+    let template = single_behavior_plan(&StatefulBehavior::new(1));
+    let mut bound = template.clone();
+    bound.bind_behavior(0, &StatefulBehavior::new(2)).unwrap();
+    assert_eq!(
+        StatefulBehavior::decode(template.behavior_bytes(0).unwrap())
+            .unwrap()
+            .value,
+        1
+    );
+    assert_eq!(
+        StatefulBehavior::decode(bound.behavior_bytes(0).unwrap())
+            .unwrap()
+            .value,
+        2
+    );
+    let mut different_size = StatefulBehavior::new(3);
+    different_size.label.push('x');
+    assert!(matches!(
+        bound.bind_behavior(0, &different_size),
+        Err(BehaviorError::BehaviorPayloadSizeMismatch { .. })
+    ));
+    assert_eq!(
+        StatefulBehavior::decode(bound.behavior_bytes(0).unwrap())
+            .unwrap()
+            .value,
+        2
+    );
+}
+
+#[test]
+fn compact_runtime_preserves_repeated_behavior_operations() {
+    let mut builder = PlanBuilder::new().with_compact_runtime();
+    for value in [1, 2] {
+        builder
+            .begin_phase()
+            .unwrap()
+            .push_behavior(&StatefulBehavior::new(value))
+            .unwrap()
+            .end_phase()
+            .unwrap();
+    }
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .add_systems(Update, finish_stateful);
+    let entity = app.world_mut().spawn(builder.build().unwrap()).id();
+    app.update();
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().value,
+        2
+    );
+    app.update();
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().state(),
+        PlanState::Success
+    );
+}
+
+#[test]
+fn wide_phase_slot_index_finds_late_behavior_types() {
+    let mut builder = PlanBuilder::new().with_compact_runtime();
+    builder.begin_phase().unwrap();
+    builder
+        .push_behavior(&Wide0 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder
+        .push_behavior(&Wide1 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder
+        .push_behavior(&Wide2 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder
+        .push_behavior(&Wide3 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder
+        .push_behavior(&Wide4 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder
+        .push_behavior(&Wide5 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder
+        .push_behavior(&Wide6 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder
+        .push_behavior(&Wide7 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder
+        .push_behavior(&Wide8 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder.end_phase().unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+    let entity = app.world_mut().spawn(builder.build().unwrap()).id();
+    app.update();
+    assert!(app
+        .world()
+        .get::<Plan>(entity)
+        .unwrap()
+        .transition_token::<Wide8>()
+        .is_some());
+    Command::apply(
+        BehaviorTransitionBatch::from(BehaviorTransition::new(
+            entity,
+            TypeId::of::<Wide8>(),
+            BehaviorState::Start,
+            BehaviorState::Success,
+        )),
+        app.world_mut(),
+    );
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().progress().running,
+        8
+    );
+}
+
+#[test]
+fn sparse_active_tracking_removes_despawned_entities() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .track_active_behaviors::<StatefulBehavior>();
+    let entity = app
+        .world_mut()
+        .spawn(single_behavior_plan(&StatefulBehavior::new(1)))
+        .id();
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<ActiveBehaviors<StatefulBehavior>>()
+            .iter()
+            .collect::<Vec<_>>(),
+        vec![entity]
+    );
+    app.world_mut().despawn(entity);
+    app.update();
+    assert!(app
+        .world()
+        .resource::<ActiveBehaviors<StatefulBehavior>>()
+        .is_empty());
+}
+
+#[test]
+fn sparse_tracking_keeps_reinserted_active_components() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .track_active_behaviors::<StatefulBehavior>();
+    let entity = app
+        .world_mut()
+        .spawn(single_behavior_plan(&StatefulBehavior::new(1)))
+        .id();
+    app.update();
+    app.world_mut()
+        .entity_mut(entity)
+        .remove::<StatefulBehavior>();
+    let mut replacement = StatefulBehavior::new(2);
+    replacement.state = BehaviorState::Running;
+    app.world_mut().entity_mut(entity).insert(replacement);
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<ActiveBehaviors<StatefulBehavior>>()
+            .iter()
+            .collect::<Vec<_>>(),
+        vec![entity]
+    );
+}
+
+#[test]
+fn legacy_terminal_transition_removes_sparse_entry_before_siblings_finish() {
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(&StatefulBehavior::new(1)).unwrap();
+    builder
+        .push_behavior(&ReusableBehavior {
+            data: vec![],
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder.end_phase().unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .track_active_behaviors::<StatefulBehavior>();
+    let entity = app.world_mut().spawn(builder.build().unwrap()).id();
+    app.update();
+    app.world_mut()
+        .get_mut::<StatefulBehavior>(entity)
+        .unwrap()
+        .state = BehaviorState::Success;
+    Command::apply(
+        BehaviorTransitionBatch::from(BehaviorTransition::new(
+            entity,
+            TypeId::of::<StatefulBehavior>(),
+            BehaviorState::Start,
+            BehaviorState::Success,
+        )),
+        app.world_mut(),
+    );
+    assert!(app
+        .world()
+        .resource::<ActiveBehaviors<StatefulBehavior>>()
+        .is_empty());
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().progress().running,
+        1
+    );
+}
+
+#[test]
+fn typed_resident_lifecycle_completes_each_phase_before_advance_finishes() {
+    let mut builder = PlanBuilder::new();
+    for value in [1, 2] {
+        builder.begin_phase().unwrap();
+        builder
+            .push_behavior(&StatefulBehavior::new(value))
+            .unwrap();
+        builder.end_phase().unwrap();
+    }
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_lifecycle::<StatefulBehavior>()
+        .track_active_behaviors::<StatefulBehavior>()
+        .init_resource::<ObservedBehaviorValue>()
+        .add_systems(
+            PostUpdate,
+            observe_after_advance.after(BehaviorsSet::Advance),
+        );
+    let entity = app
+        .world_mut()
+        .spawn((builder.build().unwrap(), StatefulBehavior::new(0)))
+        .id();
+    app.update();
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().value,
+        1
+    );
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().state,
+        BehaviorState::Start
+    );
+    assert_eq!(
+        app.world()
+            .resource::<ActiveBehaviors<StatefulBehavior>>()
+            .len(),
+        1
+    );
+
+    Command::apply(
+        BehaviorTransitionBatch::from(BehaviorTransition::new(
+            entity,
+            TypeId::of::<StatefulBehavior>(),
+            BehaviorState::Start,
+            BehaviorState::Success,
+        )),
+        app.world_mut(),
+    );
+    app.update();
+    let behavior = app.world().get::<StatefulBehavior>(entity).unwrap();
+    assert_eq!(behavior.value, 2);
+    assert_eq!(behavior.state, BehaviorState::Start);
+    assert_eq!(app.world().resource::<ObservedBehaviorValue>().0, Some(2));
+    assert_eq!(
+        app.world()
+            .resource::<ActiveBehaviors<StatefulBehavior>>()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn typed_resident_lifecycle_reports_decode_failure_without_activating_component() {
+    let behavior = BrokenBehavior {
+        state: BehaviorState::Inactive,
+    };
+    let plan = single_behavior_plan(&behavior);
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_lifecycle::<BrokenBehavior>();
+    let entity = app.world_mut().spawn((plan, behavior)).id();
+    app.update();
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().state(),
+        PlanState::Error
+    );
+    assert_eq!(
+        app.world().get::<BrokenBehavior>(entity).unwrap().state,
+        BehaviorState::Inactive
+    );
+    assert_eq!(
+        app.world_mut()
+            .resource_mut::<PlanErrorQueue>()
+            .drain()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn typed_lifecycle_inserts_missing_components_and_reports_missing_decode_errors() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_lifecycle::<StatefulBehavior>()
+        .register_behavior_lifecycle::<BrokenBehavior>();
+    let valid = app
+        .world_mut()
+        .spawn(single_behavior_plan(&StatefulBehavior::new(42)))
+        .id();
+    let invalid = app
+        .world_mut()
+        .spawn(single_behavior_plan(&BrokenBehavior {
+            state: BehaviorState::Inactive,
+        }))
+        .id();
+    app.update();
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(valid).unwrap().value,
+        42
+    );
+    assert_eq!(
+        app.world().get::<Plan>(invalid).unwrap().state(),
+        PlanState::Error
+    );
+    assert!(app.world().get::<BrokenBehavior>(invalid).is_none());
+    assert_eq!(
+        app.world_mut()
+            .resource_mut::<PlanErrorQueue>()
+            .drain()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn typed_lifecycle_uses_decode_into_to_reuse_resident_capacity() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_lifecycle::<ReusableBehavior>();
+    let plan = single_behavior_plan(&ReusableBehavior {
+        data: vec![1, 2, 3],
+        state: BehaviorState::Inactive,
+    });
+    let mut data = Vec::with_capacity(128);
+    data.extend_from_slice(&[9, 9]);
+    let pointer = data.as_ptr();
+    let entity = app
+        .world_mut()
+        .spawn((
+            plan,
+            ReusableBehavior {
+                data,
+                state: BehaviorState::Inactive,
+            },
+        ))
+        .id();
+    app.update();
+    let component = app.world().get::<ReusableBehavior>(entity).unwrap();
+    assert_eq!(component.data, [1, 2, 3]);
+    assert_eq!(component.data.as_ptr(), pointer);
+    assert_eq!(component.state, BehaviorState::Start);
+}
+
+#[test]
+fn derived_reuse_is_transactional_and_preserves_allocations() {
+    let wanted = DerivedReusableBehavior {
+        path: vec![1.0, 2.0, 3.0],
+        label: "destination".into(),
+        flag: true,
+        state: BehaviorState::Inactive,
+    };
+    let mut bytes = vec![0; wanted.encode_len()];
+    wanted.encode(&mut bytes).unwrap();
+    let mut actual = DerivedReusableBehavior {
+        path: Vec::with_capacity(64),
+        label: String::with_capacity(64),
+        flag: false,
+        state: BehaviorState::Running,
+    };
+    actual.path.push(9.0);
+    actual.label.push_str("old");
+    let path_ptr = actual.path.as_ptr();
+    let label_ptr = actual.label.as_ptr();
+    let before = actual.clone();
+    let mut invalid = bytes.clone();
+    *invalid.last_mut().unwrap() = 2;
+    assert!(actual.decode_into(&invalid).is_err());
+    assert_eq!(actual, before);
+    assert_eq!(actual.path.as_ptr(), path_ptr);
+    assert_eq!(actual.label.as_ptr(), label_ptr);
+    actual.decode_into(&bytes).unwrap();
+    assert_eq!(actual, wanted);
+    assert_eq!(actual.path.as_ptr(), path_ptr);
+    assert_eq!(actual.label.as_ptr(), label_ptr);
+}
+
+#[test]
+fn failure_behavior_state_codec_round_trips() {
+    let mut bytes = [0];
+    BehaviorState::Failure.encode(&mut bytes).unwrap();
+    assert_eq!(
+        BehaviorState::decode(&bytes, &mut 0).unwrap(),
+        BehaviorState::Failure
+    );
+    PhaseStatus::Failure.encode(&mut bytes).unwrap();
+    assert_eq!(
+        PhaseStatus::decode(&bytes, &mut 0).unwrap(),
+        PhaseStatus::Failure
+    );
+    PlanState::Failure.encode(&mut bytes).unwrap();
+    assert_eq!(
+        PlanState::decode(&bytes, &mut 0).unwrap(),
+        PlanState::Failure
+    );
+}
+
+#[test]
+fn typed_pair_preserves_ordered_rollback_on_second_decode_failure() {
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(&StatefulBehavior::new(17)).unwrap();
+    builder
+        .push_behavior(&BrokenBehavior {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder.end_phase().unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_pair::<StatefulBehavior, BrokenBehavior>()
+        .track_active_behaviors::<StatefulBehavior>();
+    #[cfg(feature = "semantics")]
+    app.register_semantic_behavior::<StatefulBehavior>()
+        .register_semantic_behavior::<BrokenBehavior>();
+    let entity = app
+        .world_mut()
+        .spawn((
+            builder.build().unwrap(),
+            StatefulBehavior::new(0),
+            BrokenBehavior {
+                state: BehaviorState::Inactive,
+            },
+        ))
+        .id();
+    app.update();
+    let behavior = app.world().get::<StatefulBehavior>(entity).unwrap();
+    assert_eq!(behavior.value, 17);
+    assert_eq!(behavior.state, BehaviorState::Inactive);
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().state(),
+        PlanState::Error
+    );
+    assert!(app
+        .world()
+        .resource::<ActiveBehaviors<StatefulBehavior>>()
+        .is_empty());
+    assert_eq!(
+        app.world_mut()
+            .resource_mut::<PlanErrorQueue>()
+            .drain()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn typed_pair_exits_before_next_single_behavior_enters() {
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(&StatefulBehavior::new(1)).unwrap();
+    builder
+        .push_behavior(&ReusableBehavior {
+            data: vec![2],
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder.end_phase().unwrap();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(&StatefulBehavior::new(3)).unwrap();
+    builder.end_phase().unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_pair::<StatefulBehavior, ReusableBehavior>()
+        .register_behavior_lifecycle::<StatefulBehavior>();
+    #[cfg(feature = "semantics")]
+    app.register_semantic_behavior::<StatefulBehavior>()
+        .register_semantic_behavior::<ReusableBehavior>();
+    let entity = app
+        .world_mut()
+        .spawn((
+            builder.build().unwrap(),
+            StatefulBehavior::new(0),
+            ReusableBehavior {
+                data: vec![],
+                state: BehaviorState::Inactive,
+            },
+        ))
+        .id();
+    app.update();
+    let mut batch = BehaviorTransitionBatch::new();
+    batch.push(BehaviorTransition::new(
+        entity,
+        TypeId::of::<StatefulBehavior>(),
+        BehaviorState::Start,
+        BehaviorState::Success,
+    ));
+    batch.push(BehaviorTransition::new(
+        entity,
+        TypeId::of::<ReusableBehavior>(),
+        BehaviorState::Start,
+        BehaviorState::Success,
+    ));
+    Command::apply(batch, app.world_mut());
+    app.update();
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().value,
+        3
+    );
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().state,
+        BehaviorState::Start
+    );
+    assert_eq!(
+        app.world().get::<ReusableBehavior>(entity).unwrap().state,
+        BehaviorState::Inactive
+    );
+}
+
+#[test]
+fn typed_pair_falls_back_for_missing_components() {
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(&StatefulBehavior::new(4)).unwrap();
+    builder
+        .push_behavior(&ReusableBehavior {
+            data: vec![5],
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder.end_phase().unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_pair::<StatefulBehavior, ReusableBehavior>();
+    #[cfg(feature = "semantics")]
+    app.register_semantic_behavior::<StatefulBehavior>()
+        .register_semantic_behavior::<ReusableBehavior>();
+    let entity = app.world_mut().spawn(builder.build().unwrap()).id();
+    app.update();
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().state,
+        BehaviorState::Start
+    );
+    assert_eq!(
+        app.world().get::<ReusableBehavior>(entity).unwrap().state,
+        BehaviorState::Start
+    );
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().state(),
+        PlanState::Running
+    );
+}
+
+#[test]
+fn typed_triple_rolls_back_all_prior_slots_on_failure() {
+    let mut builder = PlanBuilder::new();
+    builder
+        .begin_phase()
+        .unwrap()
+        .push_behavior(&ReusableBehavior {
+            data: vec![3],
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .push_behavior(&StatefulBehavior::new(17))
+        .unwrap()
+        .push_behavior(&BrokenBehavior {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .end_phase()
+        .unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_triple::<StatefulBehavior, BrokenBehavior, ReusableBehavior>()
+        .track_active_behaviors::<StatefulBehavior>()
+        .track_active_behaviors::<ReusableBehavior>();
+    #[cfg(feature = "semantics")]
+    app.register_semantic_behavior::<StatefulBehavior>()
+        .register_semantic_behavior::<BrokenBehavior>()
+        .register_semantic_behavior::<ReusableBehavior>();
+    let entity = app
+        .world_mut()
+        .spawn((
+            builder.build().unwrap(),
+            StatefulBehavior::new(0),
+            BrokenBehavior {
+                state: BehaviorState::Inactive,
+            },
+            ReusableBehavior {
+                data: vec![],
+                state: BehaviorState::Inactive,
+            },
+        ))
+        .id();
+    app.update();
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().state(),
+        PlanState::Error
+    );
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().state,
+        BehaviorState::Inactive
+    );
+    assert_eq!(
+        app.world().get::<ReusableBehavior>(entity).unwrap().state,
+        BehaviorState::Inactive
+    );
+    assert!(app
+        .world()
+        .resource::<ActiveBehaviors<StatefulBehavior>>()
+        .is_empty());
+    assert!(app
+        .world()
+        .resource::<ActiveBehaviors<ReusableBehavior>>()
+        .is_empty());
+    assert_eq!(app.world().resource::<PlanErrorQueue>().len(), 1);
+}
+
+#[test]
+fn typed_triple_exits_before_reusing_a_component_in_the_next_phase() {
+    let mut builder = PlanBuilder::new();
+    builder
+        .begin_phase()
+        .unwrap()
+        .push_behavior(&Wide2 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .push_behavior(&Wide0 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .push_behavior(&Wide1 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .end_phase()
+        .unwrap()
+        .begin_phase()
+        .unwrap()
+        .push_behavior(&Wide0 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .end_phase()
+        .unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_triple::<Wide0, Wide1, Wide2>()
+        .register_behavior_lifecycle::<Wide0>();
+    #[cfg(feature = "semantics")]
+    app.register_semantic_behavior::<Wide0>()
+        .register_semantic_behavior::<Wide1>()
+        .register_semantic_behavior::<Wide2>();
+    let entity = app
+        .world_mut()
+        .spawn((
+            builder.build().unwrap(),
+            Wide0 {
+                state: BehaviorState::Inactive,
+            },
+            Wide1 {
+                state: BehaviorState::Inactive,
+            },
+            Wide2 {
+                state: BehaviorState::Inactive,
+            },
+        ))
+        .id();
+    app.update();
+    let mut batch = BehaviorTransitionBatch::new();
+    for kind in [
+        TypeId::of::<Wide0>(),
+        TypeId::of::<Wide1>(),
+        TypeId::of::<Wide2>(),
+    ] {
+        batch.push(BehaviorTransition::new(
+            entity,
+            kind,
+            BehaviorState::Start,
+            BehaviorState::Success,
+        ));
+    }
+    Command::apply(batch, app.world_mut());
+    app.update();
+    assert_eq!(
+        app.world().get::<Wide0>(entity).unwrap().state,
+        BehaviorState::Start
+    );
+    assert_eq!(
+        app.world().get::<Wide1>(entity).unwrap().state,
+        BehaviorState::Inactive
+    );
+    assert_eq!(
+        app.world().get::<Wide2>(entity).unwrap().state,
+        BehaviorState::Inactive
+    );
+}
+
+#[test]
+fn typed_triple_falls_back_when_components_are_missing() {
+    let mut builder = PlanBuilder::new();
+    builder
+        .begin_phase()
+        .unwrap()
+        .push_behavior(&Wide0 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .push_behavior(&Wide1 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .push_behavior(&Wide2 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .end_phase()
+        .unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_triple::<Wide0, Wide1, Wide2>();
+    #[cfg(feature = "semantics")]
+    app.register_semantic_behavior::<Wide0>()
+        .register_semantic_behavior::<Wide1>()
+        .register_semantic_behavior::<Wide2>();
+    let entity = app.world_mut().spawn(builder.build().unwrap()).id();
+    app.update();
+    assert_eq!(
+        app.world().get::<Wide0>(entity).unwrap().state,
+        BehaviorState::Start
+    );
+    assert_eq!(
+        app.world().get::<Wide1>(entity).unwrap().state,
+        BehaviorState::Start
+    );
+    assert_eq!(
+        app.world().get::<Wide2>(entity).unwrap().state,
+        BehaviorState::Start
+    );
+}
+
+fn finish_parallel(
+    writer: ParallelBehaviorTransitionWriter<'_, ReusableBehavior>,
+    mut query: Query<'_, '_, (Entity, &mut ReusableBehavior)>,
+) {
+    query.par_iter_mut().for_each_init(
+        || writer.local(),
+        |writer, (entity, mut behavior)| {
+            if behavior.state == BehaviorState::Start {
+                behavior.state = BehaviorState::Success;
+                writer.push(entity, BehaviorState::Start, BehaviorState::Success);
+            }
+        },
+    );
+}
+
+#[test]
+fn parallel_activation_and_reduction_complete_large_single_type_burst() {
+    bevy_tasks::ComputeTaskPool::get_or_init(|| {
+        bevy_tasks::TaskPoolBuilder::new().num_threads(4).build()
+    });
+    let template = single_behavior_plan(&ReusableBehavior {
+        data: vec![1, 2, 3],
+        state: BehaviorState::Inactive,
+    });
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_lifecycle::<ReusableBehavior>()
+        .register_behavior_transitions::<ReusableBehavior>()
+        .add_systems(Update, finish_parallel);
+    *app.world_mut().resource_mut::<BehaviorParallelism>() = BehaviorParallelism {
+        activation_threshold: Some(8192),
+        reduction_threshold: Some(8192),
+        drive_threshold: Some(8192),
+    };
+    app.world_mut().spawn_batch((0..66000).map(|_| {
+        (
+            template.clone(),
+            ReusableBehavior {
+                data: vec![],
+                state: BehaviorState::Inactive,
+            },
+        )
+    }));
+    app.update();
+    let mut query = app.world_mut().query::<(&Plan, &ReusableBehavior)>();
+    assert_eq!(
+        query
+            .iter(app.world())
+            .filter(|(plan, behavior)| plan.state() == PlanState::Success
+                && behavior.state == BehaviorState::Inactive)
+            .count(),
+        66000
+    );
+    let ids = query
+        .iter(app.world())
+        .map(|(plan, _)| plan.run_id().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(ids.len(), 66000);
+    assert_eq!(app.world().resource::<PlanCompletionQueue>().len(), 66000);
+    assert!(app.world().resource::<PlanErrorQueue>().is_empty());
+}
+
+fn finish_wide0(
+    mut writer: BehaviorTransitionWriter<Wide0>,
+    mut query: Query<(Entity, &mut Wide0)>,
+) {
+    for (entity, mut action) in &mut query {
+        if action.state == BehaviorState::Start {
+            action.state = BehaviorState::Success;
+            writer.push(entity, BehaviorState::Start, BehaviorState::Success);
+        }
+    }
+}
+
+fn finish_wide1(
+    mut writer: BehaviorTransitionWriter<Wide1>,
+    mut query: Query<(Entity, &mut Wide1)>,
+) {
+    for (entity, mut action) in &mut query {
+        if action.state == BehaviorState::Start {
+            action.state = BehaviorState::Success;
+            writer.push(entity, BehaviorState::Start, BehaviorState::Success);
+        }
+    }
+}
+
+#[test]
+fn unified_reduction_groups_behavior_types_and_cleans_active_sets() {
+    bevy_tasks::ComputeTaskPool::get_or_init(|| {
+        bevy_tasks::TaskPoolBuilder::new().num_threads(4).build()
+    });
+    let mut builder = PlanBuilder::new();
+    builder
+        .begin_phase()
+        .unwrap()
+        .push_behavior(&Wide0 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .push_behavior(&Wide1 {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap()
+        .end_phase()
+        .unwrap();
+    let plan = builder.build().unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_pair::<Wide0, Wide1>()
+        .register_behavior_transitions::<Wide0>()
+        .register_behavior_transitions::<Wide1>()
+        .track_active_behaviors::<Wide0>()
+        .track_active_behaviors::<Wide1>()
+        .add_systems(Update, (finish_wide0, finish_wide1));
+    app.world_mut()
+        .resource_mut::<UnifiedBehaviorTransitions>()
+        .0 = true;
+    app.world_mut()
+        .resource_mut::<BehaviorParallelism>()
+        .reduction_threshold = Some(1);
+    app.world_mut().spawn_batch((0..1024).map(|_| {
+        (
+            plan.clone(),
+            Wide0 {
+                state: BehaviorState::Inactive,
+            },
+            Wide1 {
+                state: BehaviorState::Inactive,
+            },
+        )
+    }));
+    app.update();
+    let mut query = app.world_mut().query::<(&Plan, &Wide0, &Wide1)>();
+    assert_eq!(
+        query
+            .iter(app.world())
+            .filter(|(plan, a, b)| plan.state() == PlanState::Success
+                && a.state == BehaviorState::Inactive
+                && b.state == BehaviorState::Inactive)
+            .count(),
+        1024
+    );
+    assert!(app.world().resource::<ActiveBehaviors<Wide0>>().is_empty());
+    assert!(app.world().resource::<ActiveBehaviors<Wide1>>().is_empty());
+    assert!(app.world().resource::<PlanErrorQueue>().is_empty());
+}
+
+#[test]
+fn parallel_plan_driver_preserves_ordered_fallback_rollback() {
+    bevy_tasks::ComputeTaskPool::get_or_init(|| {
+        bevy_tasks::TaskPoolBuilder::new().num_threads(4).build()
+    });
+    let mut builder = PlanBuilder::new();
+    builder.begin_phase().unwrap();
+    builder.push_behavior(&StatefulBehavior::new(9)).unwrap();
+    builder
+        .push_behavior(&BrokenBehavior {
+            state: BehaviorState::Inactive,
+        })
+        .unwrap();
+    builder.end_phase().unwrap();
+    let plan = builder.build().unwrap();
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+    app.world_mut()
+        .resource_mut::<BehaviorParallelism>()
+        .drive_threshold = Some(1);
+    app.world_mut()
+        .spawn_batch((0..256).map(|_| (plan.clone(), StatefulBehavior::new(0))));
+    app.update();
+    let mut query = app.world_mut().query::<(&Plan, &StatefulBehavior)>();
+    assert_eq!(
+        query
+            .iter(app.world())
+            .filter(|(plan, component)| plan.state() == PlanState::Error
+                && component.value == 9
+                && component.state == BehaviorState::Inactive)
+            .count(),
+        256
+    );
+    assert_eq!(
+        app.world_mut()
+            .resource_mut::<PlanErrorQueue>()
+            .drain()
+            .count(),
+        256
+    );
+    assert_eq!(app.world().resource::<PlanCompletionQueue>().len(), 256);
+}
+
+#[test]
+fn typed_transition_token_rejects_the_previous_phase_of_the_same_run() {
+    let mut builder = PlanBuilder::new();
+    for value in [1, 2] {
+        builder.begin_phase().unwrap();
+        builder
+            .push_behavior(&StatefulBehavior::new(value))
+            .unwrap();
+        builder.end_phase().unwrap();
+    }
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_transitions::<StatefulBehavior>()
+        .register_behavior_lifecycle::<StatefulBehavior>()
+        .init_resource::<TypedRequests>()
+        .add_systems(Update, submit_typed_requests);
+    let entity = app
+        .world_mut()
+        .spawn((builder.build().unwrap(), StatefulBehavior::new(0)))
+        .id();
+    app.update();
+    let old = app
+        .world()
+        .get::<Plan>(entity)
+        .unwrap()
+        .transition_token::<StatefulBehavior>()
+        .unwrap();
+    app.world_mut().resource_mut::<TypedRequests>().0.push((
+        entity,
+        Some(old),
+        BehaviorState::Start,
+        BehaviorState::Success,
+    ));
+    app.update();
+    assert_eq!(app.world().get::<Plan>(entity).unwrap().current().index, 1);
+    app.world_mut().resource_mut::<TypedRequests>().0.push((
+        entity,
+        Some(old),
+        BehaviorState::Start,
+        BehaviorState::Success,
+    ));
+    app.update();
+    assert_eq!(
+        app.world().get::<Plan>(entity).unwrap().state(),
+        PlanState::Running
+    );
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().value,
+        2
+    );
+}
+
+#[cfg(feature = "semantics")]
+#[test]
+fn semantic_cache_revalidates_replaced_world_resources() {
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin);
+    app.world_mut()
+        .try_register_semantic_behavior::<StatefulBehavior>()
+        .unwrap();
+    app.world_mut()
+        .insert_resource(SemanticComponents::default());
+    app.world_mut()
+        .try_register_semantic_behavior::<StatefulBehavior>()
+        .unwrap();
+    assert!(app
+        .world()
+        .resource::<SemanticComponents>()
+        .component_id_of::<StatefulBehavior>()
+        .is_some());
+    app.world_mut().insert_resource(Semantics::default());
+    app.world_mut()
+        .try_register_semantic_behavior::<StatefulBehavior>()
+        .unwrap();
+    assert!(app.world().resource::<Semantics>().has_edge(
+        StatefulBehavior::KIND,
+        bevy_behaviors::__bevy_semantics::core::IS_A,
+        BEHAVIOR
+    ));
+}
+
+#[cfg(feature = "semantics")]
+#[test]
+fn typed_lifecycle_revalidates_semantic_replacement_between_waves() {
+    let template = single_behavior_plan(&StatefulBehavior::new(7));
+    let mut app = App::new();
+    app.add_plugins(BehaviorsPlugin)
+        .register_behavior_lifecycle::<StatefulBehavior>()
+        .register_semantic_behavior::<StatefulBehavior>();
+    app.world_mut()
+        .spawn((template.clone(), StatefulBehavior::new(0)));
+    app.update();
+    app.world_mut().insert_resource(Semantics::default());
+    app.world_mut()
+        .insert_resource(SemanticComponents::default());
+    let entity = app
+        .world_mut()
+        .spawn((template, StatefulBehavior::new(0)))
+        .id();
+    app.update();
+    assert_eq!(
+        app.world().get::<StatefulBehavior>(entity).unwrap().state,
+        BehaviorState::Start
+    );
+    assert!(app.world().resource::<Semantics>().has_edge(
+        StatefulBehavior::KIND,
+        bevy_behaviors::__bevy_semantics::core::IS_A,
+        BEHAVIOR
+    ));
+    assert!(app
+        .world()
+        .resource::<SemanticComponents>()
+        .component_id_of::<StatefulBehavior>()
+        .is_some());
 }

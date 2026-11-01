@@ -2,13 +2,10 @@ use bevy::prelude::*;
 use bevy_behaviors::prelude::*;
 use bevy_behaviors_derive::Behavior;
 use bevy_semantics::{semantic_kinds, SemanticComponents, SemanticType, Semantics};
-use smallvec::SmallVec;
-use std::any::TypeId;
 
 use super::scene::{BenchColor, BenchEntity, BenchPosition, BenchRotation, BenchScale};
 
 const EPSILON: f32 = 0.0001;
-type Transitions = SmallVec<[BehaviorTransition; 16]>;
 
 semantic_kinds! {
     pub(crate) const STRESS_BEHAVIOR_KINDS = {
@@ -42,21 +39,14 @@ pub(crate) fn register_stress_semantics(app: &mut App) {
     );
 }
 
-fn flush_transitions(commands: &mut Commands<'_, '_>, transitions: &mut Transitions) {
-    if !transitions.is_empty() {
-        commands.queue(BehaviorTransitionBatch::from_iter(transitions.drain(..)));
-    }
-}
-
-fn record_transition(
-    transitions: &mut Transitions,
+fn record_transition<T: Behavior>(
+    transitions: &mut BehaviorTransitionWriter<T>,
     entity: Entity,
-    type_id: TypeId,
     from: BehaviorState,
     to: BehaviorState,
 ) {
     if from != to && to.is_terminal() {
-        transitions.push(BehaviorTransition::new(entity, type_id, from, to));
+        transitions.push(entity, from, to);
     }
 }
 
@@ -167,13 +157,9 @@ fn linear_array_to_color(color: [f32; 4]) -> Color {
 }
 
 pub(crate) fn translate_system(
-    mut commands: Commands,
-    mut transitions: Local<'_, Transitions>,
+    mut transitions: BehaviorTransitionWriter<Translate>,
     mut query: Query<(Entity, &mut BenchPosition, &mut Translate), With<BenchEntity>>,
 ) {
-    let type_id = TypeId::of::<Translate>();
-    transitions.clear();
-
     for (entity, mut position, mut translate) in &mut query {
         let previous = translate.state;
         if previous == BehaviorState::Start {
@@ -194,20 +180,14 @@ pub(crate) fn translate_system(
             position.0 += offset.normalize() * step;
         }
 
-        record_transition(&mut transitions, entity, type_id, previous, translate.state);
+        record_transition(&mut transitions, entity, previous, translate.state);
     }
-
-    flush_transitions(&mut commands, &mut transitions);
 }
 
 pub(crate) fn rotate_system(
-    mut commands: Commands,
-    mut transitions: Local<'_, Transitions>,
+    mut transitions: BehaviorTransitionWriter<Rotate>,
     mut query: Query<(Entity, &mut BenchRotation, &mut Rotate), With<BenchEntity>>,
 ) {
-    let type_id = TypeId::of::<Rotate>();
-    transitions.clear();
-
     for (entity, mut rotation, mut rotate) in &mut query {
         let previous = rotate.state;
         if previous == BehaviorState::Start {
@@ -228,20 +208,14 @@ pub(crate) fn rotate_system(
             rotation.0 = rotation.0.slerp(rotate.end, t);
         }
 
-        record_transition(&mut transitions, entity, type_id, previous, rotate.state);
+        record_transition(&mut transitions, entity, previous, rotate.state);
     }
-
-    flush_transitions(&mut commands, &mut transitions);
 }
 
 pub(crate) fn scale_system(
-    mut commands: Commands,
-    mut transitions: Local<'_, Transitions>,
+    mut transitions: BehaviorTransitionWriter<Scale>,
     mut query: Query<(Entity, &mut BenchScale, &mut Scale), With<BenchEntity>>,
 ) {
-    let type_id = TypeId::of::<Scale>();
-    transitions.clear();
-
     for (entity, mut scale_value, mut scale) in &mut query {
         let previous = scale.state;
         if previous == BehaviorState::Start {
@@ -262,20 +236,14 @@ pub(crate) fn scale_system(
             scale_value.0 += offset.normalize() * step;
         }
 
-        record_transition(&mut transitions, entity, type_id, previous, scale.state);
+        record_transition(&mut transitions, entity, previous, scale.state);
     }
-
-    flush_transitions(&mut commands, &mut transitions);
 }
 
 pub(crate) fn tint_system(
-    mut commands: Commands,
-    mut transitions: Local<'_, Transitions>,
+    mut transitions: BehaviorTransitionWriter<Tint>,
     mut query: Query<(Entity, &mut BenchColor, &mut Tint), With<BenchEntity>>,
 ) {
-    let type_id = TypeId::of::<Tint>();
-    transitions.clear();
-
     for (entity, mut color, mut tint) in &mut query {
         let previous = tint.state;
         if previous == BehaviorState::Start {
@@ -308,8 +276,6 @@ pub(crate) fn tint_system(
             tint.state = BehaviorState::Success;
         }
 
-        record_transition(&mut transitions, entity, type_id, previous, tint.state);
+        record_transition(&mut transitions, entity, previous, tint.state);
     }
-
-    flush_transitions(&mut commands, &mut transitions);
 }

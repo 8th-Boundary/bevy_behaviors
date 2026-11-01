@@ -2,11 +2,15 @@
 
 use bevy_app::App;
 use bevy_ecs::component::ComponentId;
-use bevy_ecs::prelude::World;
+use bevy_ecs::prelude::{Resource, World};
 use bevy_semantics::core::{IS_A, RELATION};
 use bevy_semantics::{
-    cartesian_edges, semantic_kinds, SemanticComponent, SemanticError, SemanticWorldExt, Semantics,
+    cartesian_edges, semantic_kinds, SemanticComponent, SemanticComponents, SemanticError,
+    SemanticSnapshot, SemanticWorldExt, Semantics,
 };
+use std::any::TypeId;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::{Behavior, BehaviorPolicy};
 
@@ -23,6 +27,14 @@ semantic_kinds! {
 
 const POLICY_KINDS: [bevy_semantics::Kind; 2] = [STATE_BASED_POLICY, COMPOSITION_BASED_POLICY];
 
+// Snapshot identity changes both on registry mutation and resource replacement.
+// The world-local component mapping is checked separately on every cache hit.
+#[derive(Default, Resource)]
+struct BehaviorSemanticCache {
+    snapshot: Option<Arc<SemanticSnapshot>>,
+    components: HashMap<TypeId, ComponentId>,
+}
+
 /// Fallible world-level registration for a semantic behavior component.
 pub trait BehaviorSemanticWorldExt {
     /// Register `T` as a semantic component and classify it as a behavior with
@@ -37,6 +49,26 @@ impl BehaviorSemanticWorldExt for World {
     where
         T: Behavior + SemanticComponent,
     {
+        if let (Some(semantics), Some(mappings), Some(cache)) = (
+            self.get_resource::<Semantics>(),
+            self.get_resource::<SemanticComponents>(),
+            self.get_resource::<BehaviorSemanticCache>(),
+        ) {
+            if let (Some(snapshot), Some(&component_id)) =
+                (&cache.snapshot, cache.components.get(&TypeId::of::<T>()))
+            {
+                if mappings.component_id(T::KIND) == Some(component_id)
+                    && self.component_id::<T>() == Some(component_id)
+                    && Arc::ptr_eq(snapshot, &semantics.snapshot())
+                {
+                    return Ok(component_id);
+                }
+            }
+        }
+
+        // A mapping may outlive replacement of the Semantics resource. Repair
+        // the registry's static binding before the component helper's fast path.
+        self.try_register_component_kind::<T>(T::KIND_NAME, T::KIND)?;
         let component_id = self.try_register_semantic_component::<T>()?;
         let policy_kind = policy_kind(T::POLICY);
 
@@ -53,6 +85,17 @@ impl BehaviorSemanticWorldExt for World {
             ])?;
         }
 
+        let snapshot = self.resource::<Semantics>().snapshot();
+        let mut cache = self.get_resource_or_init::<BehaviorSemanticCache>();
+        if !cache
+            .snapshot
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, &snapshot))
+        {
+            cache.components.clear();
+            cache.snapshot = Some(snapshot);
+        }
+        cache.components.insert(TypeId::of::<T>(), component_id);
         Ok(component_id)
     }
 }
